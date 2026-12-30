@@ -25,6 +25,7 @@ Last updated: 2026-12-30. Nothing has been written in quorum-language yet.
 | One `.ll` for each platform | Pointer sizes and C's calling rules differ, so one file can't serve them all |
 | Platform differences go in the runtime | The generated code calls something like "output this integer", and each platform supplies it |
 | `.ll` files stay out of git | All of them, in every folder, including `Programs/AddAndOutput.ll`. `BuildForEveryPlatform` needs that one, so a fresh clone has to write it again |
+| Debug information, at some point | Debugging and profiling both need it. See `Debugging.md` and `Profiling.md` |
 | Windows on Arm uses MinGW-w64 | Only Arm. Windows on Intel keeps Microsoft's files for now. Whether to switch completely is to be investigated |
 | One LLVM writes all the machine code | Each platform's own tools only link. An old Android kit (LLVM 8) refused our `.ll`, but linked machine code from a newer LLVM |
 
@@ -102,6 +103,8 @@ condition.
 - **Don't optimize in the compiler.** LLVM folds constants and more.
 - **`output` needs a small runtime function.** C's `printf` can't print
   numbers exactly as Java does.
+- **Leave room for debug information.** Each instruction will need its line
+  in the Quorum source, so keep that at hand when writing the opcode actions.
 
 ## Open questions
 
