@@ -1,1 +1,61 @@
-output "hi"
+use Libraries.Containers.Array
+use Libraries.Language.Compile.Compiler
+use Libraries.Language.Compile.CompilerErrorManager
+use Libraries.Language.Compile.CompilerRequest
+use Libraries.Language.Compile.CompilerResult
+use Libraries.Language.Compile.Library
+use Libraries.System.File
+
+/*
+    Compiles Programs/Main.quorum with Quorum's own compiler and default
+    settings, which make a Java program (a jar file).
+
+    Paths are relative to this project's folder, LLVM, where Quorum Studio
+    runs it. The standard library comes from the quorum-language checkout
+    beside this repository, as it does in quorum-test.
+*/
+class Main
+    constant text PROGRAM = "../Programs/Main.quorum"
+    constant text STANDARD_LIBRARY = "../../quorum-language/Quorum/Library/Standard"
+    constant text COMPILED_LIBRARY = "../../quorum-language/Quorum/Library/Compiled"
+
+    //apart from this project's own Run folder, so that compiling the program
+    //never replaces the jar that is running
+    constant text OUTPUT_FOLDER = "Run/Programs"
+
+    action Main
+        File program
+        program:SetPath(PROGRAM)
+        Array<File> files
+        files:Add(program)
+
+        File standardLibrary
+        standardLibrary:SetPath(STANDARD_LIBRARY)
+        File compiledLibrary
+        compiledLibrary:SetPath(COMPILED_LIBRARY)
+        Library library
+        library:SetLocation(standardLibrary)
+        library:SetOutputFolder(compiledLibrary)
+
+        File outputFolder
+        outputFolder:SetPath(OUTPUT_FOLDER)
+        Compiler compiler
+        compiler:SetStandardLibraryFolder(standardLibrary)
+        compiler:SetOutputFolder(outputFolder)
+
+        CompilerRequest request
+        request:files = files
+        request:main = program
+        request:library = library
+
+        output "Compiling " + program:GetPath() + " with " + compiler:GetVersion()
+        CompilerResult result = compiler:Compile(request)
+        CompilerErrorManager errors = result:compilerErrorManager
+        if errors:IsCompilationErrorFree()
+            File executable = compiler:GetExecutable(request)
+            output "Build Successful: " + executable:GetAbsolutePath()
+        else
+            output errors:GetCompilerErrorsAsText()
+        end
+    end
+end
