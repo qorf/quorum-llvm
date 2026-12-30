@@ -6,11 +6,16 @@ use Libraries.System.File
     program for a platform. Building is the same for all of them, apart from
     the platform passed to Build.
 
-    It works in two steps. LLVM turns the file into machine code for the
-    platform's processor, then a linker joins that with the system's own
-    libraries. PlatformDownloader has to have downloaded them first.
+    It works in two steps. LLVM turns the file, and Quorum's runtime, into
+    machine code for the platform's processor. Then a linker joins those with
+    the system's own libraries. PlatformDownloader has to have downloaded them
+    first.
 
     For iPhone and Android, the result is a bare program, not an app.
+
+    For WebAssembly, two files go beside the program: a web page that runs it,
+    and the JavaScript that the page uses. The JavaScript also runs the program
+    in Node.js.
 
     Attribute: Example
     use Libraries.System.File
@@ -27,6 +32,17 @@ use Libraries.System.File
     end
 */
 class PlatformBuilder
+    // The functions that compiled programs call, such as the one for output.
+    constant text RUNTIME = "Runtime/Runtime.c"
+
+    // For WebAssembly, those functions are in JavaScript. The list names them,
+    // so that calling one that doesn't exist is an error while building.
+    constant text WEB_RUNTIME = "Runtime/Runtime.js"
+    constant text WEB_RUNTIME_FUNCTIONS = "Runtime/WebAssemblyFunctions.txt"
+    constant text WEB_PAGE = "Runtime/Runtime.html"
+    // Where the program's name goes in the web page.
+    constant text WEB_PAGE_NAME = "PROGRAM_NAME"
+
     PlatformDownloader downloader = undefined
     Platforms platforms
 
@@ -58,24 +74,34 @@ class PlatformBuilder
         end
 
         text machineCode = program:GetAbsolutePath() + ".o"
+        if platform = platforms:WEB_ASSEMBLY
+            return WriteMachineCode(platform, assembly, machineCode)
+                and LinkForWebAssembly(platform, machineCode, program)
+                and WriteWebPage(platform, program)
+        end
+
+        File runtime
+        runtime:SetPath(RUNTIME)
+        text runtimeCode = program:GetAbsolutePath() + ".runtime.o"
         if not WriteMachineCode(platform, assembly, machineCode)
+            or not WriteMachineCode(platform, runtime, runtimeCode)
             return false
         end
         if platforms:IsApple(platform)
-            return LinkForApple(platform, machineCode, program)
+            return LinkForApple(platform, machineCode, runtimeCode, program)
         elseif platforms:IsLinux(platform)
-            return LinkForLinux(platform, machineCode, program)
+            return LinkForLinux(platform, machineCode, runtimeCode, program)
         elseif platform = platforms:WINDOWS_INTEL
-            return LinkForWindowsIntel(platform, machineCode, program)
+            return LinkForWindowsIntel(platform, machineCode, runtimeCode, program)
         elseif platform = platforms:WINDOWS_ARM
-            return LinkForWindowsArm(platform, machineCode, program)
+            return LinkForWindowsArm(platform, machineCode, runtimeCode, program)
         end
-        return LinkForAndroid(platform, machineCode, program)
+        return LinkForAndroid(platform, machineCode, runtimeCode, program)
     end
 
     // The same LLVM does this step for every platform, so they all accept
-    // the same assembly language.
-    private action WriteMachineCode(integer platform, File assembly, text machineCode) returns boolean
+    // the same assembly language. The source is a .ll file or a C file.
+    private action WriteMachineCode(integer platform, File source, text machineCode) returns boolean
         Array<text> parameters
         parameters:Add("--target=" + platforms:GetTargetName(platform))
         parameters:Add("-O2")
@@ -83,20 +109,25 @@ class PlatformBuilder
         // that it's being given one.
         parameters:Add("-Wno-override-module")
         parameters:Add("-c")
-        parameters:Add(assembly:GetAbsolutePath())
+        parameters:Add(source:GetAbsolutePath())
         parameters:Add("-o")
         parameters:Add(machineCode)
-        return RunBuildStep("Writing machine code", platform, downloader:GetLlvmProgram("clang"), parameters)
+        text compiler = downloader:GetLlvmProgram("clang")
+        if platform = platforms:WEB_ASSEMBLY
+            compiler = downloader:GetWebAssemblyProgram("clang")
+        end
+        return RunBuildStep("Writing machine code", platform, compiler, parameters)
     end
 
     // Xcode's own tools link, since they know where its kits are.
-    private action LinkForApple(integer platform, text machineCode, File program) returns boolean
+    private action LinkForApple(integer platform, text machineCode, text runtimeCode, File program) returns boolean
         Array<text> parameters
         parameters:Add("--sdk")
         parameters:Add(downloader:GetAppleKitName(platform))
         parameters:Add("clang")
         parameters:Add("--target=" + platforms:GetTargetName(platform))
         parameters:Add(machineCode)
+        parameters:Add(runtimeCode)
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())
         return RunBuildStep("Linking", platform, "/usr/bin/xcrun", parameters)
@@ -104,7 +135,7 @@ class PlatformBuilder
 
     // The C library goes inside the program (-static), so it doesn't depend
     // on which Linux it runs on. The crt files start and end the program.
-    private action LinkForLinux(integer platform, text machineCode, File program) returns boolean
+    private action LinkForLinux(integer platform, text machineCode, text runtimeCode, File program) returns boolean
         text folder = downloader:GetLinuxFolder(platform)
         Array<text> parameters
         parameters:Add("-static")
@@ -113,6 +144,7 @@ class PlatformBuilder
         parameters:Add(folder + "/crt1.o")
         parameters:Add(folder + "/crti.o")
         parameters:Add(machineCode)
+        parameters:Add(runtimeCode)
         parameters:Add(folder + "/libc.a")
         parameters:Add(downloader:GetLinuxHelpers(platform))
         parameters:Add(folder + "/crtn.o")
@@ -120,11 +152,12 @@ class PlatformBuilder
     end
 
     // libcmt is Microsoft's C library, placed inside the program.
-    private action LinkForWindowsIntel(integer platform, text machineCode, File program) returns boolean
+    private action LinkForWindowsIntel(integer platform, text machineCode, text runtimeCode, File program) returns boolean
         text folder = downloader:GetWindowsFolder(platform)
         text processor = platforms:GetProcessor(platform)
         Array<text> parameters
         parameters:Add(machineCode)
+        parameters:Add(runtimeCode)
         parameters:Add("/out:" + program:GetAbsolutePath())
         parameters:Add("/subsystem:console")
         parameters:Add("/libpath:" + folder + "/crt/lib/" + processor)
@@ -136,7 +169,7 @@ class PlatformBuilder
 
     // crt2.o starts the program. MinGW-w64's libraries go inside it, and the
     // C library is the one that comes with Windows 10 and later.
-    private action LinkForWindowsArm(integer platform, text machineCode, File program) returns boolean
+    private action LinkForWindowsArm(integer platform, text machineCode, text runtimeCode, File program) returns boolean
         text folder = downloader:GetMinGWFolder()
         Array<text> parameters
         parameters:Add("-m")
@@ -145,6 +178,7 @@ class PlatformBuilder
         parameters:Add(program:GetAbsolutePath())
         parameters:Add(folder + "/crt2.o")
         parameters:Add(machineCode)
+        parameters:Add(runtimeCode)
         parameters:Add(folder + "/libmingw32.a")
         parameters:Add(downloader:GetMinGWHelpers())
         parameters:Add(folder + "/libmingwex.a")
@@ -154,14 +188,54 @@ class PlatformBuilder
     end
 
     // Google's own compiler links, since it knows where its libraries are.
-    private action LinkForAndroid(integer platform, text machineCode, File program) returns boolean
+    private action LinkForAndroid(integer platform, text machineCode, text runtimeCode, File program) returns boolean
         Array<text> parameters
         parameters:Add("--target=" + platforms:GetTargetName(platform))
         parameters:Add(machineCode)
+        parameters:Add(runtimeCode)
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())
         text compiler = downloader:GetAndroidCompiler(downloader:GetAndroidFolder())
         return RunBuildStep("Linking", platform, compiler, parameters)
+    end
+
+    // A web page starts the program by calling main, so main is exported and
+    // there's no other starting point (--no-entry).
+    private action LinkForWebAssembly(integer platform, text machineCode, File program) returns boolean
+        File functions
+        functions:SetPath(WEB_RUNTIME_FUNCTIONS)
+        Array<text> parameters
+        parameters:Add("--no-entry")
+        parameters:Add("--export=main")
+        parameters:Add("--allow-undefined-file=" + functions:GetAbsolutePath())
+        parameters:Add(machineCode)
+        parameters:Add("-o")
+        parameters:Add(program:GetAbsolutePath())
+        return RunBuildStep("Linking", platform, downloader:GetWebAssemblyProgram("wasm-ld"), parameters)
+    end
+
+    // Puts the page and its JavaScript beside the program, with the same name.
+    private action WriteWebPage(integer platform, File program) returns boolean
+        text extension = platforms:GetExtension(platform)
+        text fileName = program:GetFileName()
+        text name = fileName:GetSubtext(0, fileName:GetSize() - extension:GetSize())
+        File folder = program:GetParentDirectory()
+
+        File runtime
+        runtime:SetPath(WEB_RUNTIME)
+        File script
+        script:SetWorkingDirectory(folder:GetAbsolutePath())
+        script:SetPath(name + ".js")
+        script:Write(runtime:Read())
+
+        File template
+        template:SetPath(WEB_PAGE)
+        text contents = template:Read()
+        File page
+        page:SetWorkingDirectory(folder:GetAbsolutePath())
+        page:SetPath(name + ".html")
+        page:Write(contents:Replace(WEB_PAGE_NAME, name))
+        return true
     end
 
     private action RunBuildStep(text step, integer platform, text command, Array<text> parameters) returns boolean

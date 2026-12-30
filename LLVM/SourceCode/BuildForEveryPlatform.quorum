@@ -2,8 +2,9 @@ use Libraries.Containers.Array
 use Libraries.System.File
 
 /*
-    BuildForEveryPlatform builds Programs/AddAndOutput.ll for every platform
-    and outputs how each one went. To run it in Quorum Studio, make this
+    BuildForEveryPlatform builds the program for every platform and outputs
+    how each one went. Run Main first, since that writes the program's
+    assembly language to Run/Programs/Program.ll. To run it in Quorum Studio, make this
     file the project's starting file. The programs go in Build/Platforms.
 */
 class BuildForEveryPlatform
@@ -13,18 +14,18 @@ class BuildForEveryPlatform
         PlatformBuilder builder
         builder:SetDownloader(downloader)
         File assembly
-        assembly:SetPath("../Programs/AddAndOutput.ll")
+        assembly:SetPath("Run/Programs/Program.ll")
+        if not assembly:Exists()
+            output "Run Main first. It writes " + assembly:GetPath() + ", which this builds."
+            return now
+        end
 
         Array<text> results
         integer platform = 0
         repeat platforms:COUNT times
             text name = platforms:GetName(platform)
-            text extension = ""
-            if platforms:IsWindows(platform)
-                extension = ".exe"
-            end
             File program
-            program:SetPath("Build/Platforms/" + name + extension)
+            program:SetPath("Build/Platforms/" + name + platforms:GetExtension(platform))
 
             text result = "not built"
             if downloader:Download(platform) and builder:Build(platform, assembly, program)

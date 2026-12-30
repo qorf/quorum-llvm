@@ -10,21 +10,27 @@ Claude suggested it and the user hasn't ruled on it. Line numbers are from
 quorum-language at 3a193e635 (Quorum 14.52) and will drift, so search for the
 names.
 
-Last updated: 2026-12-30. Nothing has been written in quorum-language yet.
+Last updated: 2026-12-30. The compiler can write programs that only output
+integers, numbers and booleans, such as `output 5`.
 
 ## Decided
 
 | Decision | Detail |
 |---|---|
 | The target is called **assembly** | Constant `ASSEMBLY`. Not "LLVM" or "Native". LLVM's documentation calls its text format "LLVM assembly language", so the name says what the compiler writes |
-| The first version does nothing | It can be chosen, and writes no output |
+| The first version outputs constants | Only `output`, with integer, number and boolean constants. Anything else is a compile error with a line number, so a program is never built with parts missing |
+| Assembly language is built in one buffer | `AssemblyWriter` holds one `TextBuilder`, and every opcode appends to it. Joining text would copy it again and again |
+| LLVM is pinned to 23.1.8 | From llvm-mingw 20261215, which also has MinGW-w64. LLVM's own site has no Mac version of 23.1.8 |
 | Shared files | Whether the target may change files that all targets share is decided case by case. Show the exact code each time; one yes doesn't cover the next |
 | quorum-llvm | A scratch repository, only on `main`, for experiments that can't break the standard library |
 | LEGO Spike stays as it is | It keeps using Python and MicroPython. Machine code there isn't worth the work |
 | No Intel Macs | Mac programs are for Arm only |
 | One `.ll` for each platform | Pointer sizes and C's calling rules differ, so one file can't serve them all |
 | Platform differences go in the runtime | The generated code calls something like "output this integer", and each platform supplies it |
-| `.ll` files stay out of git | All of them, in every folder. `Main` needs `Programs/Main.ll`, and `BuildForEveryPlatform` needs `Programs/AddAndOutput.ll`, so a fresh clone has to write them again |
+| `.ll` files stay out of git | All of them, in every folder |
+| Text is UTF-16, and comes later | To match Java. See [Strings.md](Strings.md) |
+| WebAssembly is a platform | Built from the same `.ll`. See [WebAssembly.md](WebAssembly.md) |
+| Multitasking behaves the same | `Libraries.Multitasking` means the same here as on the other targets. See `Threads.md` |
 | Debug information, at some point | Debugging and profiling both need it. See `Debugging.md` and `Profiling.md` |
 | Windows on Arm uses MinGW-w64 | Only Arm. Windows on Intel keeps Microsoft's files for now. Whether to switch completely is to be investigated |
 | One LLVM writes all the machine code | Each platform's own tools only link. An old Android kit (LLVM 8) refused our `.ll`, but linked machine code from a newer LLVM |
@@ -33,9 +39,10 @@ Last updated: 2026-12-30. Nothing has been written in quorum-language yet.
 
 | Where | Name | Status |
 |---|---|---|
-| Constant in `Compiler` and `CompilerRequest` | `ASSEMBLY = 4` | Name decided, value proposed |
+| Constant in `CompilerRequest` | `ASSEMBLY = 4` | Written |
 | Command-line flag | `-assembly` | Proposed |
-| Action on each opcode class | `WriteAssembly` | Proposed; sits beside `WriteJavaScript` and `WritePython` |
+| Action on each opcode class | `WriteAssembly` | Written for class, action, block, output, and integer, number and boolean constants. The rest report an error |
+| What the opcodes write to | `AssemblyWriter` | Written |
 
 Avoid `NATIVE`: in the parser it means the `system` keyword, and the
 library's `Native` folder holds JNI files.
@@ -49,6 +56,7 @@ source -> parser -> symbol table, type checker -> opcode tree -> WaitAnalysis
          JAVASCRIPT    = 1   ClassOpcode:WriteJavaScript()  one .js file
          DOCUMENT      = 2   DocumentationGenerator         web pages
          PYTHON        = 3   ClassOpcode:WritePython()      one .py file
+         ASSEMBLY      = 4   ClassOpcode:WriteAssembly()    text for a .ll file
 ```
 
 - The compiler is in `Library/Standard/Libraries/Language/Compile`. The
@@ -60,28 +68,42 @@ source -> parser -> symbol table, type checker -> opcode tree -> WaitAnalysis
 
 ## Integration points
 
-### To make the target selectable (proposed, not written)
+### Written
 
-1. **`CompilerRequest.quorum`:** add the constant, and raise the limit in
-   `SetOutputType` from `PYTHON` to `ASSEMBLY`. Above the limit, a type
-   silently becomes Java bytecode. This step alone is enough to choose the
-   target from code.
-2. **`Compiler.quorum`:** the same two changes, plus:
-   - the `WaitAnalysis` condition (about line 505), so that multitasking
-     mistakes are reported as they are for the other targets;
-   - a branch after `DOCUMENT` (about line 704).
-3. **`SourceCode/Main.quorum`:** the flag, handled as `-python` is, and the
-   help text. An unknown flag prints nothing today. "Build Successful" would
-   be misleading while the target writes nothing.
+- **`CompilerRequest.quorum`:** the constant, and the limit in
+  `SetOutputType`. Above the limit, a type silently becomes Java bytecode.
+- **`CompilerResult.quorum`:** `convertedAssembly` holds the finished text. The
+  compiler doesn't write a file. Whoever asked for it does.
+- **`Compiler.quorum`:** `WaitAnalysis` runs for every output type,
+  documentation included, so a new target can't miss it. There is also a
+  branch after `DOCUMENT`. Its own copy of the constants is unchanged, since nothing reads
+  it.
 
-Steps 1 and 2 change three existing lines in shared code: two limits and one
-condition.
+The only existing shared code that changed is the limit and the
+`WaitAnalysis` condition.
+
+### Next
+
+- **`SourceCode/Main.quorum`:** the `-assembly` flag, handled as `-python` is,
+  and the help text. An unknown flag prints nothing today.
+
+- **Constants and arithmetic.** Proposed order, investigated but not written:
+  1. `+`, `-`, `*` and minus signs. Mixed types need `sitofp`.
+  2. `/` and `mod` for numbers. Number `mod` (`frem`) calls C's `fmod`, which
+     `Runtime.js` has to supply for WebAssembly.
+  3. `/` and `mod` for integers, through the runtime. Dividing by zero is
+     undefined in LLVM: a test printed 0 on Arm and crashed on Intel. So is
+     the smallest integer divided by -1.
+- **A trap:** `ComparisonOpcode` and `ConcatenateOpcode` inherit from
+  `BinaryOpcode`. They need their own unsupported version before arithmetic is
+  added there.
 
 ### Later
 
-- **Opcode classes:** an action each. An expression has to give its parent
-  the name of its result, as `%sum` in `%sum = add i32 1, 2`. That is closer
-  to JavaScript and Python, which return text, than to bytecode's stack.
+- **Opcode classes:** the rest of them. `WriteAssembly` appends an opcode's
+  instructions to the writer and returns the text for its value: `5` for a
+  constant, or `%sum` after `%sum = add i32 1, 2`. So an opcode asks for its
+  values before it starts an instruction of its own.
 - **`Library.quorum`:** writes the library for JavaScript and Python, and
   will have to for this target.
 - **quorum-test:** a way to run a script on this target, beside `Test`,
@@ -89,6 +111,12 @@ condition.
 - **Quorum Studio:** `BuildManager.quorum` maps project types to output types.
 
 ## Code generation
+
+- **Numbers print as they do on Java,** such as `5.0` and `1.0E-4`.
+  `Runtime.c` and `Runtime.js` each do this, and matched Java on about 2
+  million numbers. C's `printf` alone doesn't.
+- **Booleans are passed as `i1 zeroext`,** because C expects the rest of the
+  space to be zeros.
 
 - **Proposed: write `.ll` text,** and let LLVM's tools do the rest. It can be
   read in review and needs no native binding. Bitcode (`.bc`) may suit a
@@ -109,8 +137,11 @@ condition.
 ## Open questions
 
 - Does the branch name `llvm` (lowercase) satisfy the rule that says `LLVM`?
-- Garbage collection. It affects all the generated code, so it comes before
-  objects.
+- Garbage collection: which collector, and whether objects may move. It affects
+  all the generated code, so it comes before objects. See
+  `GarbageCollection.md`.
+- What the runtime is written in. C is proposed. See `Threads.md`, which covers
+  how multitasking stays the same as on Java.
 - How `check` and `detect` work.
 - How text is stored.
 - Plugins: the library declares about 2,200 `system` actions in 207 files.
@@ -121,8 +152,7 @@ condition.
   for Microsoft's files and leave one way to build for Windows. First, the Arm
   version has to work on real Windows computers, with a screen reader and
   speech. Then compare the Intel version with today's.
-- Which LLVM release to use (the scratch project uses Homebrew's 23), and
-  whether Quorum ships LLVM's tools.
+- Whether Quorum ships LLVM's tools.
 
 ## Platforms
 
@@ -139,6 +169,7 @@ the platform says what to write it for.
 | Windows (Intel) | `lld-link`, and Microsoft's libraries through xwin | Built |
 | Windows (Arm) | `ld.lld`, and MinGW-w64 (llvm-mingw 20261215) | Built |
 | Android (Arm, Intel) | Google's NDK r30 | Built. A bare program, not an app |
+| WebAssembly | `wasm-ld`, from wasi-sdk 35, which has its own LLVM | Built, and run in Node.js |
 
 - Only the user may accept a license. Both settings are false by default.
 - Alpine still updates its 3.20 packages, so the pinned ones can disappear.
@@ -149,7 +180,7 @@ the platform says what to write it for.
 **Decided: Windows on Arm links with MinGW-w64,** free Windows libraries that
 may be shared. Intel keeps Microsoft's files for now. `PlatformDownloader` and
 `PlatformBuilder` work this way. The notices that must go with each Arm
-program are unpacked to `Downloads/mingw`, but nothing puts them beside the
+program are unpacked to `Downloads/llvm`, but nothing puts them beside the
 program yet.
 
 Why not Microsoft's files (from reading the 2019 and 2022 Build Tools
@@ -210,15 +241,16 @@ accepts it. LEGO stopped selling Spike directly in June 2026.
 ## The scratch project
 
 - `LLVM/SourceCode/Program.quorum` is the program being compiled.
-- `Programs/Main.ll` does the same thing, written by hand. LLVM builds this
-  one until the compiler can write it, so a change to `Program.quorum` has to be
-  made here too.
-- `LLVM/SourceCode/Main.quorum` compiles the program with Quorum, then builds
-  `Main.ll` for the platforms in `ChoosePlatforms`, downloading what they
-  need. For now that's only Mac. It writes to `LLVM/Run/Programs`, so that it
-  never replaces its own running jar.
-- `LLVM/SourceCode/BuildForEveryPlatform.quorum` builds
-  `Programs/AddAndOutput.ll`, written by hand, for every platform.
+- `LLVM/SourceCode/Main.quorum` compiles it to `LLVM/Run/Programs/Program.ll`,
+  then builds that for the platforms in `ChoosePlatforms`, downloading what
+  they need. For now that's Mac and Windows on Intel.
+- `LLVM/Runtime/Runtime.c` has the functions that compiled programs call. For
+  now they output an integer, a number or a boolean. `Runtime.js` has the same for
+  WebAssembly.
+- `LLVM/SourceCode/BuildForEveryPlatform.quorum` builds the `.ll` that `Main`
+  wrote for every platform, so run `Main` first.
+- `Programs/Main.ll` and `Programs/AddAndOutput.ll`, written by hand, are no
+  longer used.
 - `Main.quorum` uses the compiler from the library it was built with, not the
   source in the checkout. A compiler change shows up only after the standard
   library is rebuilt and this project is built with it.

@@ -1,0 +1,3 @@
+Quorum_Output_Integer
+Quorum_Output_Boolean
+Quorum_Output_Number

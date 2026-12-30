@@ -10,19 +10,24 @@ use Libraries.System.Properties
     them. It follows quorum-natives' AutoBuild, and runs on an Arm Mac.
 
     Everything goes in this project's Downloads folder, which git ignores,
-    except Homebrew's tools. Windows and Android files that AutoBuild already
+    except xwin, which comes from Homebrew. Windows and Android files that AutoBuild already
     downloaded are used from quorum-natives, so they aren't fetched twice.
 
     What each platform needs:
-    - All of them: LLVM and its linker, from Homebrew.
+    - All of them except WebAssembly: LLVM and its linkers, about 125 MB to download and 780 MB
+      unpacked. LLVM's own website has no Mac version of this release, so it
+      comes from llvm-mingw, which includes one. It's under free licenses.
     - Mac and iPhone: Xcode, which has to be installed by hand.
     - Linux: a small C library (musl) and LLVM's helper functions, from
       Alpine Linux, about 15 MB. Both are under free licenses.
     - Windows on Intel: Microsoft's C library and Windows SDK, through xwin.
-    - Windows on Arm: MinGW-w64, about 125 MB, under free licenses. Its
-      notices have to go with every program built with it. They are in
-      Downloads/mingw/aarch64-w64-mingw32/share/mingw32.
+    - Windows on Arm: MinGW-w64, which comes with LLVM, under free licenses.
+      Its notices have to go with every program built with it. They are in
+      Downloads/llvm/aarch64-w64-mingw32/share/mingw32.
     - Android: Google's NDK.
+    - WebAssembly: wasi-sdk, about 180 MB to download and 510 MB unpacked. It
+      has its own LLVM, because the other one can't write WebAssembly. It's
+      under free licenses, and nothing from it goes into the program.
 
     Attribute: Example
     Platforms platforms
@@ -44,12 +49,24 @@ class PlatformDownloader
     constant text DOWNLOADS = "Downloads"
     constant text NATIVES_DOWNLOADS = "../../quorum-natives/download"
 
-    // The LLVM version is fixed, because LLVM's text format can change
+    // LLVM 23.1.8. The version is fixed, because LLVM's text format can change
     // from one version to the next.
+    constant text LLVM = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/"
+    constant text LLVM_ARCHIVE = "llvm-mingw-20261215-ucrt-macos-universal.tar.xz"
+    constant text LLVM_HASH = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
+    constant text LLVM_FOLDER = "Downloads/llvm"
+    constant text LLVM_PROGRAMS = "/bin/"
+    // Where MinGW-w64's files are inside LLVM's folder.
+    constant text MINGW_LIBRARIES = "/aarch64-w64-mingw32/lib"
+    constant text MINGW_HELPERS = "/lib/clang/23/lib/windows/libclang_rt.builtins-aarch64.a"
+
+    // This has LLVM 23.1.6.
+    constant text WEB_ASSEMBLY_KIT = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/"
+    constant text WEB_ASSEMBLY_ARCHIVE = "wasi-sdk-35.0-arm64-macos.tar.gz"
+    constant text WEB_ASSEMBLY_HASH = "257b6c4cf1fa06006418c59e7c53a5ccf7d7020a8f18698ddef5550c17db3109"
+    constant text WEB_ASSEMBLY_FOLDER = "Downloads/wasi-sdk"
+
     constant text HOMEBREW = "/opt/homebrew/bin/brew"
-    constant text LLVM_PACKAGE = "llvm@23"
-    constant text LINKER_PACKAGE = "lld@23"
-    constant text HOMEBREW_PACKAGES = "/opt/homebrew/opt/"
     constant text XWIN = "/opt/homebrew/bin/xwin"
 
     constant text ALPINE = "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/"
@@ -59,16 +76,6 @@ class PlatformDownloader
     constant text LINUX_HELPERS = "compiler-rt-17.0.6-r1.apk"
     constant text LINUX_HELPERS_INTEL_HASH = "1cdd0c29c50fcb8f32d5d9cad45292e9636d118ba71ebd73cb3d316cb320685a"
     constant text LINUX_HELPERS_ARM_HASH = "f07da8ac6f70405d4faac9eca82efade203724b1d49d64294d6a44e6ec6d34bb"
-
-    constant text MINGW = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/"
-    constant text MINGW_NAME = "llvm-mingw-20261215-ucrt-macos-universal"
-    constant text MINGW_EXTENSION = ".tar.xz"
-    constant text MINGW_HASH = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
-    constant text MINGW_FOLDER = "Downloads/mingw"
-    // Where things are inside the download.
-    constant text MINGW_LIBRARIES = "/aarch64-w64-mingw32/lib"
-    constant text MINGW_NOTICES = "/aarch64-w64-mingw32/share/mingw32"
-    constant text MINGW_HELPERS = "/lib/clang/23/lib/windows/libclang_rt.builtins-aarch64.a"
 
     constant text ANDROID_VERSION = "30.0.16248370"
     constant text ANDROID_FOLDER = "android-ndk-r30"
@@ -94,8 +101,15 @@ class PlatformDownloader
         if IsReady(platform)
             return true
         end
+        if platform = platforms:WEB_ASSEMBLY
+            return DownloadWebAssemblyKit()
+        end
         if not DownloadLlvm()
             return false
+        end
+        // LLVM may have been the only thing missing.
+        if IsReady(platform)
+            return true
         end
 
         boolean downloaded = false
@@ -106,7 +120,8 @@ class PlatformDownloader
         elseif platform = platforms:WINDOWS_INTEL
             downloaded = DownloadMicrosoftLibraries(platform)
         elseif platform = platforms:WINDOWS_ARM
-            downloaded = DownloadMinGW()
+            // MinGW-w64 comes with LLVM, so there is nothing else to get.
+            downloaded = true
         elseif platforms:IsAndroid(platform)
             downloaded = DownloadAndroidKit()
         else
@@ -130,6 +145,9 @@ class PlatformDownloader
         Attribute: Returns True if programs can be built for the platform.
     */
     action IsReady(integer platform) returns boolean
+        if platform = platforms:WEB_ASSEMBLY
+            return HasFile(GetWebAssemblyProgram("clang")) and HasFile(GetWebAssemblyProgram("wasm-ld"))
+        end
         if not HasLlvm()
             return false
         end
@@ -149,12 +167,17 @@ class PlatformDownloader
 
     // The full path of one of LLVM's programs, such as "clang".
     action GetLlvmProgram(text name) returns text
-        return HOMEBREW_PACKAGES + LLVM_PACKAGE + "/bin/" + name
+        return GetFullPath(LLVM_FOLDER) + LLVM_PROGRAMS + name
     end
 
     // The full path of one of LLVM's linkers, such as "ld.lld" for Linux.
     action GetLinker(text name) returns text
-        return HOMEBREW_PACKAGES + LINKER_PACKAGE + "/bin/" + name
+        return GetLlvmProgram(name)
+    end
+
+    // The full path of one of the programs for WebAssembly, such as "wasm-ld".
+    action GetWebAssemblyProgram(text name) returns text
+        return GetFullPath(WEB_ASSEMBLY_FOLDER) + LLVM_PROGRAMS + name
     end
 
     /*
@@ -205,12 +228,12 @@ class PlatformDownloader
 
     // The folder with MinGW-w64's libraries, for Windows on Arm.
     action GetMinGWFolder returns text
-        return GetFullPath(MINGW_FOLDER) + MINGW_LIBRARIES
+        return GetFullPath(LLVM_FOLDER) + MINGW_LIBRARIES
     end
 
     // LLVM's helper functions for Windows on Arm, which MinGW-w64 needs.
     action GetMinGWHelpers returns text
-        return GetFullPath(MINGW_FOLDER) + MINGW_HELPERS
+        return GetFullPath(LLVM_FOLDER) + MINGW_HELPERS
     end
 
     /*
@@ -257,7 +280,37 @@ class PlatformDownloader
         if HasLlvm()
             return true
         end
-        return InstallWithHomebrew(LLVM_PACKAGE) and InstallWithHomebrew(LINKER_PACKAGE)
+        File archive
+        archive:SetPath(DOWNLOADS + "/" + LLVM_ARCHIVE)
+        if not DownloadFile(LLVM + LLVM_ARCHIVE, archive, SHA_256, LLVM_HASH)
+            return false
+        end
+
+        return UnpackContents(archive, LLVM_FOLDER)
+    end
+
+    private action DownloadWebAssemblyKit returns boolean
+        File archive
+        archive:SetPath(DOWNLOADS + "/" + WEB_ASSEMBLY_ARCHIVE)
+        return DownloadFile(WEB_ASSEMBLY_KIT + WEB_ASSEMBLY_ARCHIVE, archive, SHA_256, WEB_ASSEMBLY_HASH)
+            and UnpackContents(archive, WEB_ASSEMBLY_FOLDER)
+    end
+
+    // Unpacks a tar file into a folder, leaving out the file's own top folder.
+    private action UnpackContents(File archive, text path) returns boolean
+        File folder
+        folder:SetPath(path)
+        if not folder:Exists()
+            folder:CreateDirectories()
+        end
+        Array<text> parameters
+        parameters:Add("-xf")
+        parameters:Add(archive:GetAbsolutePath())
+        parameters:Add("-C")
+        parameters:Add(folder:GetAbsolutePath())
+        parameters:Add("--strip-components")
+        parameters:Add("1")
+        return runner:RunCommand("Unpacking " + archive:GetFileName(), "/usr/bin/tar", parameters)
     end
 
     private action DownloadLinuxLibraries(integer platform) returns boolean
@@ -314,34 +367,6 @@ class PlatformDownloader
         parameters:Add(GetOwnWindowsFolder(platform))
         output "Downloading Microsoft's libraries. This can take a while."
         return runner:RunCommand("Downloading Microsoft's libraries", XWIN, parameters)
-    end
-
-    // Unpacks only what programs for Arm need. The rest is another copy of
-    // LLVM, and libraries for other processors.
-    private action DownloadMinGW returns boolean
-        File archive
-        archive:SetPath(DOWNLOADS + "/" + MINGW_NAME + MINGW_EXTENSION)
-        if not DownloadFile(MINGW + MINGW_NAME + MINGW_EXTENSION, archive, SHA_256, MINGW_HASH)
-            return false
-        end
-
-        File folder
-        folder:SetPath(MINGW_FOLDER)
-        if not folder:Exists()
-            folder:CreateDirectories()
-        end
-        Array<text> parameters
-        parameters:Add("-xf")
-        parameters:Add(archive:GetAbsolutePath())
-        parameters:Add("-C")
-        parameters:Add(folder:GetAbsolutePath())
-        // Leaves out the download's own top folder.
-        parameters:Add("--strip-components")
-        parameters:Add("1")
-        parameters:Add(MINGW_NAME + MINGW_LIBRARIES)
-        parameters:Add(MINGW_NAME + MINGW_NOTICES)
-        parameters:Add(MINGW_NAME + MINGW_HELPERS)
-        return runner:RunCommand("Unpacking MinGW-w64", "/usr/bin/tar", parameters)
     end
 
     private action DownloadAndroidKit returns boolean

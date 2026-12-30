@@ -1,6 +1,6 @@
 /*
     Platforms names each kind of computer or phone a program can be built
-    for. PlatformDownloader and PlatformBuilder take one of these values, so
+    for, and WebAssembly, which runs in web browsers. PlatformDownloader and PlatformBuilder take one of these values, so
     choosing a platform is the only thing that changes between builds.
 
     Attribute: Example
@@ -17,13 +17,16 @@ class Platforms
     public constant integer ANDROID_INTEL = 6
     public constant integer IPHONE = 7
     public constant integer IPHONE_SIMULATOR = 8
+    public constant integer WEB_ASSEMBLY = 9
 
     // How many platforms there are. They are numbered from 0.
-    public constant integer COUNT = 9
+    public constant integer COUNT = 10
 
-    // How LLVM and the downloads spell the two kinds of processor.
+    // How LLVM and the downloads spell the kinds of processor. WebAssembly
+    // isn't a real processor, but LLVM treats it as one.
     public constant text INTEL_PROCESSOR = "x86_64"
     public constant text ARM_PROCESSOR = "aarch64"
+    public constant text WEB_ASSEMBLY_PROCESSOR = "wasm32"
 
     /*
         Returns a platform's name, for messages and for file names.
@@ -50,8 +53,25 @@ class Platforms
             return "Iphone"
         elseif platform = IPHONE_SIMULATOR
             return "IphoneSimulator"
+        elseif platform = WEB_ASSEMBLY
+            return "WebAssembly"
         end
         return "Unknown"
+    end
+
+    /*
+        Returns how the names of a platform's programs end.
+
+        Attribute: Parameter platform One of this class's platforms.
+        Attribute: Returns The ending, such as ".exe", or "" if there is none.
+    */
+    action GetExtension(integer platform) returns text
+        if IsWindows(platform)
+            return ".exe"
+        elseif platform = WEB_ASSEMBLY
+            return ".wasm"
+        end
+        return ""
     end
 
     /*
@@ -78,6 +98,8 @@ class Platforms
             return "arm64-apple-ios15.0"
         elseif platform = IPHONE_SIMULATOR
             return "arm64-apple-ios15.0-simulator"
+        elseif platform = WEB_ASSEMBLY
+            return GetProcessor(platform) + "-unknown-unknown"
         end
         return ""
     end
@@ -86,11 +108,13 @@ class Platforms
         Returns the kind of processor a platform has.
 
         Attribute: Parameter platform One of this class's platforms.
-        Attribute: Returns INTEL_PROCESSOR or ARM_PROCESSOR.
+        Attribute: Returns One of the processors above.
     */
     action GetProcessor(integer platform) returns text
         if platform = WINDOWS_INTEL or platform = LINUX_INTEL or platform = ANDROID_INTEL
             return INTEL_PROCESSOR
+        elseif platform = WEB_ASSEMBLY
+            return WEB_ASSEMBLY_PROCESSOR
         end
         return ARM_PROCESSOR
     end
