@@ -1,0 +1,447 @@
+use Libraries.Containers.Array
+use Libraries.Network.NetworkConnection
+use Libraries.Network.NetworkRequest
+use Libraries.System.File
+use Libraries.System.Properties
+
+/*
+    PlatformDownloader gets the tools and system libraries needed to build
+    programs for a platform, and says where they are. PlatformBuilder uses
+    them. It follows quorum-natives' AutoBuild, and runs on an Arm Mac.
+
+    Everything goes in this project's Downloads folder, which git ignores,
+    except Homebrew's tools. Windows and Android files that AutoBuild already
+    downloaded are used from quorum-natives, so they aren't fetched twice.
+
+    What each platform needs:
+    - All of them: LLVM and its linker, from Homebrew.
+    - Mac and iPhone: Xcode, which has to be installed by hand.
+    - Linux: a small C library (musl) and LLVM's helper functions, from
+      Alpine Linux, about 15 MB. Both are under free licenses.
+    - Windows on Intel: Microsoft's C library and Windows SDK, through xwin.
+    - Windows on Arm: MinGW-w64, about 125 MB, under free licenses. Its
+      notices have to go with every program built with it. They are in
+      Downloads/mingw/aarch64-w64-mingw32/share/mingw32.
+    - Android: Google's NDK.
+
+    Attribute: Example
+    Platforms platforms
+    PlatformDownloader downloader
+    if downloader:Download(platforms:LINUX_ARM)
+        output "Ready to build for Linux on Arm."
+    end
+*/
+class PlatformDownloader
+    /*
+        Microsoft's and Google's files have licenses that a person has to
+        accept. Setting one of these to true accepts that license. While it's
+        false, those files are never downloaded.
+    */
+    public boolean acceptMicrosoftLicense = false
+    // https://developer.android.com/studio/terms
+    public boolean acceptAndroidLicense = false
+
+    constant text DOWNLOADS = "Downloads"
+    constant text NATIVES_DOWNLOADS = "../../quorum-natives/download"
+
+    // The LLVM version is fixed, because LLVM's text format can change
+    // from one version to the next.
+    constant text HOMEBREW = "/opt/homebrew/bin/brew"
+    constant text LLVM_PACKAGE = "llvm@23"
+    constant text LINKER_PACKAGE = "lld@23"
+    constant text HOMEBREW_PACKAGES = "/opt/homebrew/opt/"
+    constant text XWIN = "/opt/homebrew/bin/xwin"
+
+    constant text ALPINE = "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/"
+    constant text LINUX_LIBRARY = "musl-dev-1.2.5-r4.apk"
+    constant text LINUX_LIBRARY_INTEL_HASH = "e9cca1709f3a740976f22cc27b825261de062d97e7de2d08c41243017c389338"
+    constant text LINUX_LIBRARY_ARM_HASH = "54c60103a486d0d54263289fd0bf89b490514e04b74d5228c346c78089d587e4"
+    constant text LINUX_HELPERS = "compiler-rt-17.0.6-r1.apk"
+    constant text LINUX_HELPERS_INTEL_HASH = "1cdd0c29c50fcb8f32d5d9cad45292e9636d118ba71ebd73cb3d316cb320685a"
+    constant text LINUX_HELPERS_ARM_HASH = "f07da8ac6f70405d4faac9eca82efade203724b1d49d64294d6a44e6ec6d34bb"
+
+    constant text MINGW = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/"
+    constant text MINGW_NAME = "llvm-mingw-20261215-ucrt-macos-universal"
+    constant text MINGW_EXTENSION = ".tar.xz"
+    constant text MINGW_HASH = "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c"
+    constant text MINGW_FOLDER = "Downloads/mingw"
+    // Where things are inside the download.
+    constant text MINGW_LIBRARIES = "/aarch64-w64-mingw32/lib"
+    constant text MINGW_NOTICES = "/aarch64-w64-mingw32/share/mingw32"
+    constant text MINGW_HELPERS = "/lib/clang/23/lib/windows/libclang_rt.builtins-aarch64.a"
+
+    constant text ANDROID_VERSION = "30.0.16248370"
+    constant text ANDROID_FOLDER = "android-ndk-r30"
+    constant text ANDROID_ZIP = "android-ndk-r30-darwin.zip"
+    constant text ANDROID_LOCATION = "https://dl.google.com/android/repository/"
+    constant text ANDROID_HASH = "c060be96767eefbb8e0a27796d6f43115fc1a0c4"
+
+    // Which kind of hash shasum works out: SHA-1 or SHA-256.
+    constant text SHA_1 = "1"
+    constant text SHA_256 = "256"
+
+    Platforms platforms
+    CommandRunner runner
+
+    /*
+        Makes sure everything a platform needs is on this computer, and
+        downloads what is missing. If it can't, it outputs the reason.
+
+        Attribute: Parameter platform One of the values in Platforms.
+        Attribute: Returns True if programs can be built for the platform.
+    */
+    action Download(integer platform) returns boolean
+        if IsReady(platform)
+            return true
+        end
+        if not DownloadLlvm()
+            return false
+        end
+
+        boolean downloaded = false
+        if platforms:IsApple(platform)
+            output "Install Xcode from the App Store, open it once, and try again."
+        elseif platforms:IsLinux(platform)
+            downloaded = DownloadLinuxLibraries(platform)
+        elseif platform = platforms:WINDOWS_INTEL
+            downloaded = DownloadMicrosoftLibraries(platform)
+        elseif platform = platforms:WINDOWS_ARM
+            downloaded = DownloadMinGW()
+        elseif platforms:IsAndroid(platform)
+            downloaded = DownloadAndroidKit()
+        else
+            output "There is no platform with the number " + platform + "."
+        end
+        if not downloaded
+            return false
+        end
+        if not IsReady(platform)
+            output "The files for " + platforms:GetName(platform) + " were downloaded, but some are missing."
+            return false
+        end
+        return true
+    end
+
+    /*
+        Checks whether everything a platform needs is already here. It never
+        downloads anything.
+
+        Attribute: Parameter platform One of the values in Platforms.
+        Attribute: Returns True if programs can be built for the platform.
+    */
+    action IsReady(integer platform) returns boolean
+        if not HasLlvm()
+            return false
+        end
+        if platforms:IsApple(platform)
+            return HasAppleKit(platform)
+        elseif platforms:IsLinux(platform)
+            return HasFile(GetLinuxFolder(platform) + "/libc.a") and HasFile(GetLinuxHelpers(platform))
+        elseif platform = platforms:WINDOWS_INTEL
+            return GetWindowsFolder(platform) not= ""
+        elseif platform = platforms:WINDOWS_ARM
+            return HasFile(GetMinGWFolder() + "/crt2.o") and HasFile(GetMinGWHelpers())
+        elseif platforms:IsAndroid(platform)
+            return GetAndroidFolder() not= ""
+        end
+        return false
+    end
+
+    // The full path of one of LLVM's programs, such as "clang".
+    action GetLlvmProgram(text name) returns text
+        return HOMEBREW_PACKAGES + LLVM_PACKAGE + "/bin/" + name
+    end
+
+    // The full path of one of LLVM's linkers, such as "ld.lld" for Linux.
+    action GetLinker(text name) returns text
+        return HOMEBREW_PACKAGES + LINKER_PACKAGE + "/bin/" + name
+    end
+
+    /*
+        Returns the name of Apple's development kit for a platform.
+
+        Attribute: Parameter platform One of Apple's platforms.
+        Attribute: Returns The name Xcode uses for the kit.
+    */
+    action GetAppleKitName(integer platform) returns text
+        if platform = platforms:IPHONE
+            return "iphoneos"
+        elseif platform = platforms:IPHONE_SIMULATOR
+            return "iphonesimulator"
+        end
+        return "macosx"
+    end
+
+    // The folder with Linux's C library, for one kind of processor.
+    action GetLinuxFolder(integer platform) returns text
+        return GetLinuxRoot(platform) + "/usr/lib"
+    end
+
+    // LLVM's helper functions for Linux, which the C library needs.
+    action GetLinuxHelpers(integer platform) returns text
+        return GetLinuxFolder(platform) + "/llvm17/lib/clang/17/lib/linux/libclang_rt.builtins-"
+            + platforms:GetProcessor(platform) + ".a"
+    end
+
+    /*
+        Returns the folder with Microsoft's libraries for a platform's
+        processor: this project's own, or the one AutoBuild downloaded.
+
+        Attribute: Parameter platform Windows on Intel. Arm uses MinGW-w64.
+        Attribute: Returns The folder's full path, or "" if there is none.
+    */
+    action GetWindowsFolder(integer platform) returns text
+        text library = "/crt/lib/" + platforms:GetProcessor(platform) + "/libcmt.lib"
+        text own = GetFullPath(GetOwnWindowsFolder(platform))
+        if HasFile(own + library)
+            return own
+        end
+        text natives = GetFullPath(NATIVES_DOWNLOADS + "/xwin")
+        if HasFile(natives + library)
+            return natives
+        end
+        return ""
+    end
+
+    // The folder with MinGW-w64's libraries, for Windows on Arm.
+    action GetMinGWFolder returns text
+        return GetFullPath(MINGW_FOLDER) + MINGW_LIBRARIES
+    end
+
+    // LLVM's helper functions for Windows on Arm, which MinGW-w64 needs.
+    action GetMinGWHelpers returns text
+        return GetFullPath(MINGW_FOLDER) + MINGW_HELPERS
+    end
+
+    /*
+        Returns the folder with Google's NDK: from Android Studio, from
+        AutoBuild, or this project's own.
+
+        Attribute: Returns The folder's full path, or "" if there is none.
+    */
+    action GetAndroidFolder returns text
+        Properties properties
+        Array<text> places
+        places:Add(properties:GetProperty("user.home") + "/Library/Android/sdk/ndk/" + ANDROID_VERSION)
+        places:Add(GetFullPath(NATIVES_DOWNLOADS + "/" + ANDROID_FOLDER))
+        places:Add(GetFullPath(DOWNLOADS + "/" + ANDROID_FOLDER))
+        integer i = 0
+        repeat while i < places:GetSize()
+            if HasFile(GetAndroidCompiler(places:Get(i)))
+                return places:Get(i)
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    // The full path of the compiler inside an NDK's folder.
+    action GetAndroidCompiler(text folder) returns text
+        return folder + "/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang"
+    end
+
+    private action HasLlvm returns boolean
+        return HasFile(GetLlvmProgram("clang")) and HasFile(GetLinker("ld.lld"))
+    end
+
+    // Asks Xcode for the kit, since it can be installed in different places.
+    private action HasAppleKit(integer platform) returns boolean
+        Array<text> parameters
+        parameters:Add("--sdk")
+        parameters:Add(GetAppleKitName(platform))
+        parameters:Add("--show-sdk-path")
+        return runner:RunCommand("Looking for Apple's " + GetAppleKitName(platform) + " kit", "/usr/bin/xcrun", parameters)
+    end
+
+    private action DownloadLlvm returns boolean
+        if HasLlvm()
+            return true
+        end
+        return InstallWithHomebrew(LLVM_PACKAGE) and InstallWithHomebrew(LINKER_PACKAGE)
+    end
+
+    private action DownloadLinuxLibraries(integer platform) returns boolean
+        text processor = platforms:GetProcessor(platform)
+        text libraryHash = LINUX_LIBRARY_ARM_HASH
+        text helpersHash = LINUX_HELPERS_ARM_HASH
+        if processor = platforms:INTEL_PROCESSOR
+            libraryHash = LINUX_LIBRARY_INTEL_HASH
+            helpersHash = LINUX_HELPERS_INTEL_HASH
+        end
+        return DownloadLinuxPackage(platform, LINUX_LIBRARY, libraryHash)
+            and DownloadLinuxPackage(platform, LINUX_HELPERS, helpersHash)
+    end
+
+    // Alpine's packages are compressed tar files, which tar can unpack.
+    private action DownloadLinuxPackage(integer platform, text name, text hash) returns boolean
+        text processor = platforms:GetProcessor(platform)
+        File archive
+        archive:SetPath(DOWNLOADS + "/" + processor + "-" + name)
+        if not DownloadFile(ALPINE + processor + "/" + name, archive, SHA_256, hash)
+            return false
+        end
+
+        File folder
+        folder:SetAbsolutePath(GetLinuxRoot(platform))
+        if not folder:Exists()
+            folder:CreateDirectories()
+        end
+        Array<text> parameters
+        parameters:Add("-xf")
+        parameters:Add(archive:GetAbsolutePath())
+        parameters:Add("-C")
+        parameters:Add(folder:GetAbsolutePath())
+        return runner:RunCommand("Unpacking " + name, "/usr/bin/tar", parameters)
+    end
+
+    private action DownloadMicrosoftLibraries(integer platform) returns boolean
+        if not acceptMicrosoftLicense
+            output "Windows on Intel needs Microsoft's C library and Windows SDK (about 1.5 GB), under Microsoft's license."
+            output "To accept it, set acceptMicrosoftLicense to true on PlatformDownloader."
+            return false
+        end
+        if not HasFile(XWIN) and not InstallWithHomebrew("xwin")
+            return false
+        end
+        Array<text> parameters
+        parameters:Add("--accept-license")
+        parameters:Add("--cache-dir")
+        parameters:Add(DOWNLOADS + "/xwin-cache")
+        parameters:Add("--arch")
+        parameters:Add(platforms:GetProcessor(platform))
+        parameters:Add("splat")
+        parameters:Add("--output")
+        parameters:Add(GetOwnWindowsFolder(platform))
+        output "Downloading Microsoft's libraries. This can take a while."
+        return runner:RunCommand("Downloading Microsoft's libraries", XWIN, parameters)
+    end
+
+    // Unpacks only what programs for Arm need. The rest is another copy of
+    // LLVM, and libraries for other processors.
+    private action DownloadMinGW returns boolean
+        File archive
+        archive:SetPath(DOWNLOADS + "/" + MINGW_NAME + MINGW_EXTENSION)
+        if not DownloadFile(MINGW + MINGW_NAME + MINGW_EXTENSION, archive, SHA_256, MINGW_HASH)
+            return false
+        end
+
+        File folder
+        folder:SetPath(MINGW_FOLDER)
+        if not folder:Exists()
+            folder:CreateDirectories()
+        end
+        Array<text> parameters
+        parameters:Add("-xf")
+        parameters:Add(archive:GetAbsolutePath())
+        parameters:Add("-C")
+        parameters:Add(folder:GetAbsolutePath())
+        // Leaves out the download's own top folder.
+        parameters:Add("--strip-components")
+        parameters:Add("1")
+        parameters:Add(MINGW_NAME + MINGW_LIBRARIES)
+        parameters:Add(MINGW_NAME + MINGW_NOTICES)
+        parameters:Add(MINGW_NAME + MINGW_HELPERS)
+        return runner:RunCommand("Unpacking MinGW-w64", "/usr/bin/tar", parameters)
+    end
+
+    private action DownloadAndroidKit returns boolean
+        if not acceptAndroidLicense
+            output "Android needs Google's NDK (about 1 GB), under Google's Android SDK License."
+            output "To accept it, set acceptAndroidLicense to true on PlatformDownloader."
+            return false
+        end
+        File zip
+        zip:SetPath(DOWNLOADS + "/" + ANDROID_ZIP)
+        output "Downloading Google's NDK. This can take a while."
+        if not DownloadFile(ANDROID_LOCATION + ANDROID_ZIP, zip, SHA_1, ANDROID_HASH)
+            return false
+        end
+        // unzip keeps the kit's links and programs working.
+        Array<text> parameters
+        parameters:Add("-q")
+        parameters:Add("-o")
+        parameters:Add(zip:GetAbsolutePath())
+        parameters:Add("-d")
+        parameters:Add(GetFullPath(DOWNLOADS))
+        return runner:RunCommand("Unpacking Google's NDK", "/usr/bin/unzip", parameters)
+    end
+
+    private action InstallWithHomebrew(text name) returns boolean
+        if not HasFile(HOMEBREW)
+            output name + " is missing. Install Homebrew from https://brew.sh and try again."
+            return false
+        end
+        Array<text> parameters
+        parameters:Add("install")
+        parameters:Add(name)
+        output "Installing " + name + " with Homebrew. This can take a few minutes."
+        return runner:RunCommand("Installing " + name, HOMEBREW, parameters)
+    end
+
+    /*
+        Downloads a file, unless it's already here, and checks that it's
+        exactly the file expected. A file that isn't is deleted.
+
+        Attribute: Parameter location The web address.
+        Attribute: Parameter file Where to put it.
+        Attribute: Parameter hashKind SHA_1 or SHA_256.
+        Attribute: Parameter hash The hash the file must have.
+        Attribute: Returns True if the right file is here.
+    */
+    private action DownloadFile(text location, File file, text hashKind, text hash) returns boolean
+        if not file:Exists()
+            File folder = file:GetParentDirectory()
+            if not folder:Exists()
+                folder:CreateDirectories()
+            end
+            output "Downloading " + location
+            NetworkRequest request
+            request:SetRequestTypeToGet()
+            // Some servers refuse Java's usual Accept header.
+            request:AddHeader("Accept", "*/*")
+            request:SetWebAddress(location)
+            request:SetDownloadFile(file)
+            NetworkConnection connection
+            check
+                connection:SendRequest(request)
+            detect e
+                output "The download failed: " + e:GetErrorMessage()
+            end
+        end
+        if not file:Exists()
+            return false
+        end
+
+        Array<text> parameters
+        parameters:Add("-a")
+        parameters:Add(hashKind)
+        parameters:Add(file:GetAbsolutePath())
+        if runner:RunCommand("Checking " + file:GetFileName(), "/usr/bin/shasum", parameters)
+            and runner:WroteLineContaining(hash)
+            return true
+        end
+        output file:GetFileName() + " isn't the file expected, so it was deleted. Try again."
+        file:Delete()
+        return false
+    end
+
+    private action GetLinuxRoot(integer platform) returns text
+        return GetFullPath(DOWNLOADS + "/linux-" + platforms:GetProcessor(platform))
+    end
+
+    private action GetOwnWindowsFolder(integer platform) returns text
+        return DOWNLOADS + "/windows-" + platforms:GetProcessor(platform)
+    end
+
+    private action GetFullPath(text path) returns text
+        File file
+        file:SetPath(path)
+        return file:GetAbsolutePath()
+    end
+
+    private action HasFile(text path) returns boolean
+        File file
+        file:SetAbsolutePath(path)
+        return file:Exists()
+    end
+end

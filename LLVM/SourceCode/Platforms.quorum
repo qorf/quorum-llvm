@@ -1,0 +1,117 @@
+/*
+    Platforms names each kind of computer or phone a program can be built
+    for. PlatformDownloader and PlatformBuilder take one of these values, so
+    choosing a platform is the only thing that changes between builds.
+
+    Attribute: Example
+    Platforms platforms
+    output platforms:GetName(platforms:LINUX_ARM)
+*/
+class Platforms
+    public constant integer MAC = 0
+    public constant integer WINDOWS_INTEL = 1
+    public constant integer WINDOWS_ARM = 2
+    public constant integer LINUX_INTEL = 3
+    public constant integer LINUX_ARM = 4
+    public constant integer ANDROID_ARM = 5
+    public constant integer ANDROID_INTEL = 6
+    public constant integer IPHONE = 7
+    public constant integer IPHONE_SIMULATOR = 8
+
+    // How many platforms there are. They are numbered from 0.
+    public constant integer COUNT = 9
+
+    // How LLVM and the downloads spell the two kinds of processor.
+    public constant text INTEL_PROCESSOR = "x86_64"
+    public constant text ARM_PROCESSOR = "aarch64"
+
+    /*
+        Returns a platform's name, for messages and for file names.
+
+        Attribute: Parameter platform One of this class's platforms.
+        Attribute: Returns The name, such as "LinuxArm".
+    */
+    action GetName(integer platform) returns text
+        if platform = MAC
+            return "Mac"
+        elseif platform = WINDOWS_INTEL
+            return "WindowsIntel"
+        elseif platform = WINDOWS_ARM
+            return "WindowsArm"
+        elseif platform = LINUX_INTEL
+            return "LinuxIntel"
+        elseif platform = LINUX_ARM
+            return "LinuxArm"
+        elseif platform = ANDROID_ARM
+            return "AndroidArm"
+        elseif platform = ANDROID_INTEL
+            return "AndroidIntel"
+        elseif platform = IPHONE
+            return "Iphone"
+        elseif platform = IPHONE_SIMULATOR
+            return "IphoneSimulator"
+        end
+        return "Unknown"
+    end
+
+    /*
+        Returns the name LLVM uses for a platform: its processor, its maker
+        and its system. The numbers are the oldest versions of macOS, iOS and
+        Android that the program runs on, as in quorum-natives' AutoBuild.
+
+        Attribute: Parameter platform One of this class's platforms.
+        Attribute: Returns LLVM's name, or "" for an unknown platform.
+    */
+    action GetTargetName(integer platform) returns text
+        if platform = MAC
+            return "arm64-apple-macos11.0"
+        elseif platform = WINDOWS_INTEL
+            return "x86_64-pc-windows-msvc"
+        elseif platform = WINDOWS_ARM
+            // "gnu" is LLVM's name for Windows with MinGW-w64's libraries.
+            return "aarch64-w64-windows-gnu"
+        elseif platform = LINUX_INTEL or platform = LINUX_ARM
+            return GetProcessor(platform) + "-unknown-linux-musl"
+        elseif platform = ANDROID_ARM or platform = ANDROID_INTEL
+            return GetProcessor(platform) + "-linux-android34"
+        elseif platform = IPHONE
+            return "arm64-apple-ios15.0"
+        elseif platform = IPHONE_SIMULATOR
+            return "arm64-apple-ios15.0-simulator"
+        end
+        return ""
+    end
+
+    /*
+        Returns the kind of processor a platform has.
+
+        Attribute: Parameter platform One of this class's platforms.
+        Attribute: Returns INTEL_PROCESSOR or ARM_PROCESSOR.
+    */
+    action GetProcessor(integer platform) returns text
+        if platform = WINDOWS_INTEL or platform = LINUX_INTEL or platform = ANDROID_INTEL
+            return INTEL_PROCESSOR
+        end
+        return ARM_PROCESSOR
+    end
+
+    // Whether the platform is Windows, on either processor.
+    action IsWindows(integer platform) returns boolean
+        return platform = WINDOWS_INTEL or platform = WINDOWS_ARM
+    end
+
+    // Whether the platform is Linux, on either processor.
+    action IsLinux(integer platform) returns boolean
+        return platform = LINUX_INTEL or platform = LINUX_ARM
+    end
+
+    // Whether the platform is Android, on either processor.
+    action IsAndroid(integer platform) returns boolean
+        return platform = ANDROID_ARM or platform = ANDROID_INTEL
+    end
+
+    // Whether the platform is one of Apple's.
+    action IsApple(integer platform) returns boolean
+        return platform = MAC or platform = IPHONE or platform = IPHONE_SIMULATOR
+    end
+end

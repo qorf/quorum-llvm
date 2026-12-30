@@ -1,0 +1,98 @@
+use Libraries.Containers.Array
+use Libraries.System.File
+use Libraries.System.Process
+use Libraries.System.ProcessEvent
+use Libraries.System.ProcessListener
+
+/*
+    CommandRunner runs another program, such as a linker, waits for it, and
+    says whether it worked. If it fails, the last lines it wrote are output.
+
+    Attribute: Example
+    use Libraries.Containers.Array
+    CommandRunner runner
+    Array<text> parameters
+    parameters:Add("-version")
+    boolean worked = runner:RunCommand("Checking Java", "java", parameters)
+*/
+class CommandRunner is ProcessListener
+    constant integer LINES_SHOWN_ON_FAILURE = 40
+    integer exitCode = -1
+    Array<text> lines
+
+    /*
+        Runs a program in this project's folder and waits for it to end.
+
+        Attribute: Parameter description What it does, for messages.
+        Attribute: Parameter program The program's name or full path.
+        Attribute: Parameter parameters What to pass to it.
+        Attribute: Returns True if it ended without an error.
+    */
+    action RunCommand(text description, text program, Array<text> parameters) returns boolean
+        exitCode = -1
+        lines:Empty()
+
+        File projectFolder
+        projectFolder:SetPath("")
+        Process process
+        process:SetDirectory(projectFolder)
+        process:SetName(program)
+        process:SetParameters(parameters)
+        process:AddListener(me)
+        check
+            process:Run()
+        detect e
+            output description + " failed. Could not start " + program + ": " + e:GetErrorMessage()
+            return false
+        end
+
+        if exitCode not= 0
+            output description + " failed (exit code " + exitCode + "):"
+            OutputLastLines()
+            return false
+        end
+        return true
+    end
+
+    /*
+        Returns true if any line the last program wrote contains a value.
+
+        Attribute: Parameter value The text to look for.
+        Attribute: Returns True if it was found.
+    */
+    action WroteLineContaining(text value) returns boolean
+        integer i = 0
+        repeat while i < lines:GetSize()
+            text line = lines:Get(i)
+            if line:Contains(value)
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    // Outputs the end of what the last program wrote.
+    private action OutputLastLines
+        integer i = lines:GetSize() - LINES_SHOWN_ON_FAILURE
+        if i < 0
+            i = 0
+        end
+        repeat while i < lines:GetSize()
+            output "    " + lines:Get(i)
+            i = i + 1
+        end
+    end
+
+    action Output(ProcessEvent event)
+        lines:Add(event:GetOutput())
+    end
+
+    action Error(ProcessEvent event)
+        lines:Add(event:GetOutput())
+    end
+
+    action ProcessStopped(ProcessEvent event)
+        exitCode = event:GetExit()
+    end
+end

@@ -1,0 +1,171 @@
+use Libraries.Containers.Array
+use Libraries.System.File
+
+/*
+    PlatformBuilder turns a file of LLVM's assembly language (.ll) into a
+    program for a platform. Building is the same for all of them, apart from
+    the platform passed to Build.
+
+    It works in two steps. LLVM turns the file into machine code for the
+    platform's processor, then a linker joins that with the system's own
+    libraries. PlatformDownloader has to have downloaded them first.
+
+    For iPhone and Android, the result is a bare program, not an app.
+
+    Attribute: Example
+    use Libraries.System.File
+    Platforms platforms
+    PlatformDownloader downloader
+    PlatformBuilder builder
+    builder:SetDownloader(downloader)
+    File assembly
+    assembly:SetPath("../Programs/AddAndOutput.ll")
+    File program
+    program:SetPath("Build/Platforms/AddAndOutput")
+    if downloader:Download(platforms:MAC)
+        output builder:Build(platforms:MAC, assembly, program)
+    end
+*/
+class PlatformBuilder
+    PlatformDownloader downloader = undefined
+    Platforms platforms
+
+    /*
+        Sets where to find the tools and libraries.
+
+        Attribute: Parameter downloader The downloader that got them.
+    */
+    action SetDownloader(PlatformDownloader downloader)
+        me:downloader = downloader
+    end
+
+    /*
+        Builds a program. If it can't, it outputs the reason.
+
+        Attribute: Parameter platform One of the values in Platforms.
+        Attribute: Parameter assembly The .ll file to build.
+        Attribute: Parameter program Where to put the program.
+        Attribute: Returns True if the program was built.
+    */
+    action Build(integer platform, File assembly, File program) returns boolean
+        if not downloader:IsReady(platform)
+            output platforms:GetName(platform) + " isn't ready. Call Download on PlatformDownloader first."
+            return false
+        end
+        File folder = program:GetParentDirectory()
+        if not folder:Exists()
+            folder:CreateDirectories()
+        end
+
+        text machineCode = program:GetAbsolutePath() + ".o"
+        if not WriteMachineCode(platform, assembly, machineCode)
+            return false
+        end
+        if platforms:IsApple(platform)
+            return LinkForApple(platform, machineCode, program)
+        elseif platforms:IsLinux(platform)
+            return LinkForLinux(platform, machineCode, program)
+        elseif platform = platforms:WINDOWS_INTEL
+            return LinkForWindowsIntel(platform, machineCode, program)
+        elseif platform = platforms:WINDOWS_ARM
+            return LinkForWindowsArm(platform, machineCode, program)
+        end
+        return LinkForAndroid(platform, machineCode, program)
+    end
+
+    // The same LLVM does this step for every platform, so they all accept
+    // the same assembly language.
+    private action WriteMachineCode(integer platform, File assembly, text machineCode) returns boolean
+        Array<text> parameters
+        parameters:Add("--target=" + platforms:GetTargetName(platform))
+        parameters:Add("-O2")
+        // The .ll file doesn't name a platform, so there's no need to warn
+        // that it's being given one.
+        parameters:Add("-Wno-override-module")
+        parameters:Add("-c")
+        parameters:Add(assembly:GetAbsolutePath())
+        parameters:Add("-o")
+        parameters:Add(machineCode)
+        return RunBuildStep("Writing machine code", platform, downloader:GetLlvmProgram("clang"), parameters)
+    end
+
+    // Xcode's own tools link, since they know where its kits are.
+    private action LinkForApple(integer platform, text machineCode, File program) returns boolean
+        Array<text> parameters
+        parameters:Add("--sdk")
+        parameters:Add(downloader:GetAppleKitName(platform))
+        parameters:Add("clang")
+        parameters:Add("--target=" + platforms:GetTargetName(platform))
+        parameters:Add(machineCode)
+        parameters:Add("-o")
+        parameters:Add(program:GetAbsolutePath())
+        return RunBuildStep("Linking", platform, "/usr/bin/xcrun", parameters)
+    end
+
+    // The C library goes inside the program (-static), so it doesn't depend
+    // on which Linux it runs on. The crt files start and end the program.
+    private action LinkForLinux(integer platform, text machineCode, File program) returns boolean
+        text folder = downloader:GetLinuxFolder(platform)
+        Array<text> parameters
+        parameters:Add("-static")
+        parameters:Add("-o")
+        parameters:Add(program:GetAbsolutePath())
+        parameters:Add(folder + "/crt1.o")
+        parameters:Add(folder + "/crti.o")
+        parameters:Add(machineCode)
+        parameters:Add(folder + "/libc.a")
+        parameters:Add(downloader:GetLinuxHelpers(platform))
+        parameters:Add(folder + "/crtn.o")
+        return RunBuildStep("Linking", platform, downloader:GetLinker("ld.lld"), parameters)
+    end
+
+    // libcmt is Microsoft's C library, placed inside the program.
+    private action LinkForWindowsIntel(integer platform, text machineCode, File program) returns boolean
+        text folder = downloader:GetWindowsFolder(platform)
+        text processor = platforms:GetProcessor(platform)
+        Array<text> parameters
+        parameters:Add(machineCode)
+        parameters:Add("/out:" + program:GetAbsolutePath())
+        parameters:Add("/subsystem:console")
+        parameters:Add("/libpath:" + folder + "/crt/lib/" + processor)
+        parameters:Add("/libpath:" + folder + "/sdk/lib/um/" + processor)
+        parameters:Add("/libpath:" + folder + "/sdk/lib/ucrt/" + processor)
+        parameters:Add("libcmt.lib")
+        return RunBuildStep("Linking", platform, downloader:GetLinker("lld-link"), parameters)
+    end
+
+    // crt2.o starts the program. MinGW-w64's libraries go inside it, and the
+    // C library is the one that comes with Windows 10 and later.
+    private action LinkForWindowsArm(integer platform, text machineCode, File program) returns boolean
+        text folder = downloader:GetMinGWFolder()
+        Array<text> parameters
+        parameters:Add("-m")
+        parameters:Add("arm64pe")
+        parameters:Add("-o")
+        parameters:Add(program:GetAbsolutePath())
+        parameters:Add(folder + "/crt2.o")
+        parameters:Add(machineCode)
+        parameters:Add(folder + "/libmingw32.a")
+        parameters:Add(downloader:GetMinGWHelpers())
+        parameters:Add(folder + "/libmingwex.a")
+        parameters:Add(folder + "/libmsvcrt.a")
+        parameters:Add(folder + "/libkernel32.a")
+        return RunBuildStep("Linking", platform, downloader:GetLinker("ld.lld"), parameters)
+    end
+
+    // Google's own compiler links, since it knows where its libraries are.
+    private action LinkForAndroid(integer platform, text machineCode, File program) returns boolean
+        Array<text> parameters
+        parameters:Add("--target=" + platforms:GetTargetName(platform))
+        parameters:Add(machineCode)
+        parameters:Add("-o")
+        parameters:Add(program:GetAbsolutePath())
+        text compiler = downloader:GetAndroidCompiler(downloader:GetAndroidFolder())
+        return RunBuildStep("Linking", platform, compiler, parameters)
+    end
+
+    private action RunBuildStep(text step, integer platform, text command, Array<text> parameters) returns boolean
+        CommandRunner runner
+        return runner:RunCommand(step + " for " + platforms:GetName(platform), command, parameters)
+    end
+end

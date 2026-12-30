@@ -29,3 +29,10 @@ LLVM/Run/
 
 # macOS folder settings, in any folder
 .DS_Store
+
+# Tools and system libraries that PlatformDownloader fetches. Some are under
+# licenses that don't allow sharing them, so they must never be committed.
+LLVM/Downloads/
+
+# LLVM's assembly language, in any folder
+*.ll

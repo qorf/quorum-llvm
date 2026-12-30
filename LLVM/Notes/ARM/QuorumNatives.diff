@@ -1,0 +1,237 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -38,10 +38,6 @@
+ 
+ project(QuorumNatives VERSION 2.0 LANGUAGES C CXX)
+ 
+-if (WIN32 AND NOT MSVC)
+-    message(FATAL_ERROR "Windows.dll is built with clang-cl (on a Mac; see toolchains/clang-cl-xwin.cmake) or Visual Studio (on Windows). MinGW isn't supported: the accessibility code needs Microsoft's WIL.")
+-endif()
+-
+ set(CMAKE_CXX_STANDARD 11)
+ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ 
+@@ -358,7 +354,12 @@
+     endif()
+     target_link_libraries(GameEngineCPlugins PRIVATE
+         UIAutomationCore sapi advapi32 ole32 oleaut32 user32 uuid
+-        "comsuppw$<$<CONFIG:Debug>:d>")
++        "$<$<BOOL:${MSVC}>:comsuppw$<$<CONFIG:Debug>:d>>")
++    if (MINGW)
++        # Stand-ins for what MinGW lacks, included before every Windows source.
++        set_source_files_properties(${WINDOWS_SOURCES} PROPERTIES COMPILE_OPTIONS
++            "-include;${CMAKE_SOURCE_DIR}/src/windows/MinGWStandIns.h")
++    endif()
+ endif()
+ 
+ # Image loader tests: decode files and check formats, no JNI or Java needed.
+--- /dev/null
++++ b/src/windows/MinGWStandIns.h
+@@ -0,0 +1,141 @@
++/*
++    Lets quorum-natives' Windows code compile with MinGW-w64 instead of
++    Microsoft's files. An experiment: it builds, but has never run on Windows.
++    CMake includes it before each Windows source file.
++
++    Check before relying on it:
++    - RuntimeClass, which every accessibility object is built on.
++    - The constants, which were filled in from memory.
++*/
++#pragma once
++
++// WIL has its own type named __decay, which breaks the C++ library's headers
++// if they come after it. So they come first.
++#include <algorithm>
++#include <atomic>
++#include <functional>
++#include <iterator>
++#include <map>
++#include <memory>
++#include <new>
++#include <string>
++#include <tuple>
++#include <utility>
++#include <vector>
++#include <windows.h>
++#include <wrl.h>
++#include <UIAutomation.h>
++#include <uiautomationclient.h>
++#include <sapi.h>
++#include <sphelper.h>
++
++// MinGW and WIL both define these. This renames WIL's.
++#define ReadAcquire WilReadAcquire
++#define WriteRelease WilWriteRelease
++
++DEFINE_ENUM_FLAG_OPERATORS(ProviderOptions)
++
++// Missing from MinGW's UI Automation headers. From memory: check the values.
++enum
++{
++    AnimationStyle_None = 0,
++    BulletStyle_None = 0,
++    BulletStyle_FilledRoundBullet = 2,
++    CapStyle_None = 0,
++    HorizontalTextAlignment_Left = 0,
++    OutlineStyles_None = 0,
++    TextDecorationLineStyle_None = 0,
++    TextDecorationLineStyle_Single = 1,
++    FlowDirections_Default = 0,
++    ActiveEnd_None = 0,
++    CaretBidiMode_LTR = 0
++};
++
++// Text from the speech system, which frees itself. Missing from MinGW's sphelper.h.
++class CSpDynamicString
++{
++public:
++    WCHAR* m_psz = nullptr;
++
++    CSpDynamicString() {}
++    CSpDynamicString(const CSpDynamicString&) = delete;
++    ~CSpDynamicString() { CoTaskMemFree(m_psz); }
++    operator WCHAR*() const { return m_psz; }
++    WCHAR** operator&() { return &m_psz; }
++};
++
++namespace Microsoft { namespace WRL {
++
++// WIL's wrl.h names these, but Quorum's code never uses them.
++struct FtmBase {};
++struct ModuleBase
++{
++    void IncrementObjectCount() {}
++    void DecrementObjectCount() {}
++};
++inline ModuleBase* GetModuleBase() { return nullptr; }
++template <class... T> struct Implements {};
++
++enum RuntimeClassType { WinRt = 1, ClassicCom = 2 };
++template <unsigned int flags> struct RuntimeClassFlags {};
++
++namespace Details {
++template <class T> constexpr T&& Forward(typename std::remove_reference<T>::type& t) noexcept
++{
++    return static_cast<T&&>(t);
++}
++}
++
++// Counts how many places use an object, and tells Windows which interfaces it
++// has. It answers only for the interfaces listed, not for ones they inherit.
++template <class Flags, class First, class... Rest>
++class RuntimeClass : public First, public Rest...
++{
++    std::atomic<ULONG> references{1};
++
++    template <class I> bool Match(REFIID id, void** out) noexcept
++    {
++        if (!IsEqualGUID(id, __uuidof(I))) return false;
++        *out = static_cast<I*>(this);
++        return true;
++    }
++
++public:
++    RuntimeClass() = default;
++    RuntimeClass(const RuntimeClass&) = delete;
++    virtual ~RuntimeClass() = default;
++
++    STDMETHODIMP QueryInterface(REFIID id, void** out) noexcept override
++    {
++        if (!out) return E_POINTER;
++        *out = nullptr;
++        if (IsEqualGUID(id, __uuidof(IUnknown))) *out = static_cast<First*>(this);
++        else if (!(Match<First>(id, out) || ... || Match<Rest>(id, out))) return E_NOINTERFACE;
++        AddRef();
++        return S_OK;
++    }
++    STDMETHODIMP_(ULONG) AddRef() noexcept override { return ++references; }
++    STDMETHODIMP_(ULONG) Release() noexcept override
++    {
++        ULONG left = --references;
++        if (!left) delete this;
++        return left;
++    }
++};
++
++template <class T, class... A> ComPtr<T> Make(A&&... a)
++{
++    ComPtr<T> made;
++    made.Attach(new (std::nothrow) T(std::forward<A>(a)...));
++    return made;
++}
++
++template <class T, class... A> HRESULT MakeAndInitialize(T** out, A&&... a)
++{
++    ComPtr<T> made = Make<T>(std::forward<A>(a)...);
++    if (!made) return E_OUTOFMEMORY;
++    *out = made.Detach();
++    return S_OK;
++}
++
++}}
+--- a/src/windows/accessibility/DialogControl.cpp
++++ b/src/windows/accessibility/DialogControl.cpp
+@@ -19,7 +19,7 @@
+ 	JNIEnv* env = GetJNIEnv();
+ 	if (env != NULL && javaItem != nullptr)
+ 	{
+-		jboolean b = reinterpret_cast<jboolean>(env->CallObjectMethod(javaItem, JavaClass_Dialog.IsModal));
++		jboolean b = (env->CallBooleanMethod(javaItem, JavaClass_Dialog.IsModal));
+ 		bool result = b;
+ 		return result;
+ 	}
+--- a/src/windows/accessibility/RootItemT.h
++++ b/src/windows/accessibility/RootItemT.h
+@@ -8,7 +8,7 @@
+ {
+ public:
+ 	RootItemT(JNIEnv* env, std::wstring&& controlName, std::wstring&& controlDescription, jobject jItem)
+-		: ControlT(env, std::move(controlName), std::move(controlDescription), jItem)
++		: ControlT<DerivedT, ProviderT, BaseT>(env, std::move(controlName), std::move(controlDescription), jItem)
+ 	{
+ 	}
+ 
+--- a/src/windows/accessibility/RootItemTImpl.h
++++ b/src/windows/accessibility/RootItemTImpl.h
+@@ -6,5 +6,5 @@
+ template <typename DerivedT, typename ProviderT, typename BaseT>
+ wil::com_ptr<IRawElementProviderFragmentRoot> RootItemT<DerivedT, ProviderT, BaseT>::GetProviderFragmentRoot()
+ {
+-	return GetProvider();
++	return this->GetProvider();
+ }
+--- a/src/windows/accessibility/RootProviderT.h
++++ b/src/windows/accessibility/RootProviderT.h
+@@ -8,7 +8,7 @@
+ {
+ public:
+ 	RootProviderT(_In_ ControlT* control)
+-		: ProviderT(control)
++		: ProviderT<DerivedT, ControlT, IRawElementProviderFragmentRoot, MoreInterfaces...>(control)
+ 	{
+ 	}
+ 
+@@ -25,8 +25,8 @@
+ 	{
+ 		*retVal = nullptr;
+ 
+-		const auto item = m_control->GetUiaFocus();
+-		if (item && (item != m_control))
++		const auto item = this->m_control->GetUiaFocus();
++		if (item && (item != this->m_control))
+ 		{
+ 			const auto fragment = item->GetUiaFocusFragment();
+ 			if (fragment)
+--- a/src/windows/accessibility/TextRangeProvider.h
++++ b/src/windows/accessibility/TextRangeProvider.h
+@@ -4,6 +4,10 @@
+ 
+ #include "TextControlBase.h"
+ 
++#ifdef __MINGW32__
++class TextRangeProvider;
++__CRT_UUID_DECL(TextRangeProvider, 0xc5e2bb94, 0x1a47, 0x41eb, 0xac, 0x0b, 0xe4, 0x85, 0x94, 0x67, 0x64, 0x89)
++#endif
+ class __declspec(uuid("c5e2bb94-1a47-41eb-ac0b-e48594676489"))
+ TextRangeProvider: public ITextRangeProvider
+ {
