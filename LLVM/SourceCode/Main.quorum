@@ -7,15 +7,22 @@ use Libraries.Language.Compile.Library
 use Libraries.System.File
 
 /*
-    Compiles Programs/Main.quorum with Quorum's own compiler and default
-    settings, which make a Java program (a jar file).
+    Compiles SourceCode/Program.quorum, then builds it with LLVM for each platform
+    chosen in ChoosePlatforms, downloading what a platform needs first. The
+    programs go in Run/Programs, in a folder for each platform.
+
+    Quorum can't write LLVM's assembly language yet. So Quorum's compiler
+    checks the program and makes a Java program from it, and LLVM builds
+    Programs/Main.ll, which is written by hand to do the same thing.
 
     Paths are relative to this project's folder, LLVM, where Quorum Studio
     runs it. The standard library comes from the quorum-language checkout
     beside this repository, as it does in quorum-test.
 */
 class Main
-    constant text PROGRAM = "../Programs/Main.quorum"
+    constant text PROGRAM = "SourceCode/Program.quorum"
+    constant text ASSEMBLY = "../Programs/Main.ll"
+    constant text PROGRAM_NAME = "Main"
     constant text STANDARD_LIBRARY = "../../quorum-language/Quorum/Library/Standard"
     constant text COMPILED_LIBRARY = "../../quorum-language/Quorum/Library/Compiled"
 
@@ -23,7 +30,35 @@ class Main
     //never replaces the jar that is running
     constant text OUTPUT_FOLDER = "Run/Programs"
 
+    Platforms platforms
+    PlatformDownloader downloader
+    PlatformBuilder builder
+
     action Main
+        builder:SetDownloader(downloader)
+        if not CompileWithQuorum()
+            return now
+        end
+
+        Array<integer> chosen = ChoosePlatforms()
+        integer i = 0
+        repeat while i < chosen:GetSize()
+            BuildWithLlvm(chosen:Get(i))
+            i = i + 1
+        end
+    end
+
+    // The platforms to build for. To build for another, add it here, such as
+    // chosen:Add(platforms:LINUX_ARM).
+    private action ChoosePlatforms returns Array<integer>
+        Array<integer> chosen
+        chosen:Add(platforms:MAC)
+        return chosen
+    end
+
+    // Compiles PROGRAM with Quorum's own compiler, and returns true if it has
+    // no errors.
+    private action CompileWithQuorum returns boolean
         File program
         program:SetPath(PROGRAM)
         Array<File> files
@@ -51,11 +86,32 @@ class Main
         output "Compiling " + program:GetPath() + " with " + compiler:GetVersion()
         CompilerResult result = compiler:Compile(request)
         CompilerErrorManager errors = result:compilerErrorManager
-        if errors:IsCompilationErrorFree()
-            File executable = compiler:GetExecutable(request)
-            output "Build Successful: " + executable:GetAbsolutePath()
-        else
+        if not errors:IsCompilationErrorFree()
             output errors:GetCompilerErrorsAsText()
+            return false
+        end
+        File executable = compiler:GetExecutable(request)
+        output "Java program: " + executable:GetAbsolutePath()
+        return true
+    end
+
+    // Downloads what a platform needs, if it isn't here, and builds ASSEMBLY.
+    private action BuildWithLlvm(integer platform)
+        text name = platforms:GetName(platform)
+        text extension = ""
+        if platforms:IsWindows(platform)
+            extension = ".exe"
+        end
+        File assembly
+        assembly:SetPath(ASSEMBLY)
+        File program
+        program:SetPath(OUTPUT_FOLDER + "/" + name + "/" + PROGRAM_NAME + extension)
+
+        output "Building " + assembly:GetPath() + " for " + name
+        if downloader:Download(platform) and builder:Build(platform, assembly, program)
+            output name + " program: " + program:GetAbsolutePath()
+        else
+            output name + " program: not built"
         end
     end
 end

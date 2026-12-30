@@ -24,7 +24,7 @@ Last updated: 2026-12-30. Nothing has been written in quorum-language yet.
 | No Intel Macs | Mac programs are for Arm only |
 | One `.ll` for each platform | Pointer sizes and C's calling rules differ, so one file can't serve them all |
 | Platform differences go in the runtime | The generated code calls something like "output this integer", and each platform supplies it |
-| `.ll` files stay out of git | All of them, in every folder, including `Programs/AddAndOutput.ll`. `BuildForEveryPlatform` needs that one, so a fresh clone has to write it again |
+| `.ll` files stay out of git | All of them, in every folder. `Main` needs `Programs/Main.ll`, and `BuildForEveryPlatform` needs `Programs/AddAndOutput.ll`, so a fresh clone has to write them again |
 | Debug information, at some point | Debugging and profiling both need it. See `Debugging.md` and `Profiling.md` |
 | Windows on Arm uses MinGW-w64 | Only Arm. Windows on Intel keeps Microsoft's files for now. Whether to switch completely is to be investigated |
 | One LLVM writes all the machine code | Each platform's own tools only link. An old Android kit (LLVM 8) refused our `.ll`, but linked machine code from a newer LLVM |
@@ -209,9 +209,14 @@ accepts it. LEGO stopped selling Spike directly in June 2026.
 
 ## The scratch project
 
-- `Programs/Main.quorum` is the program being compiled.
-- `LLVM/SourceCode/Main.quorum` compiles it, and writes to
-  `LLVM/Build/Programs`, so that it never replaces its own running jar.
+- `LLVM/SourceCode/Program.quorum` is the program being compiled.
+- `Programs/Main.ll` does the same thing, written by hand. LLVM builds this
+  one until the compiler can write it, so a change to `Program.quorum` has to be
+  made here too.
+- `LLVM/SourceCode/Main.quorum` compiles the program with Quorum, then builds
+  `Main.ll` for the platforms in `ChoosePlatforms`, downloading what they
+  need. For now that's only Mac. It writes to `LLVM/Run/Programs`, so that it
+  never replaces its own running jar.
 - `LLVM/SourceCode/BuildForEveryPlatform.quorum` builds
   `Programs/AddAndOutput.ll`, written by hand, for every platform.
 - `Main.quorum` uses the compiler from the library it was built with, not the
