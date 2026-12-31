@@ -32,15 +32,21 @@ use Libraries.System.File
     end
 */
 class PlatformBuilder
-    // The functions that compiled programs call, such as the one for output.
-    constant text RUNTIME = "Runtime/Runtime.c"
+    // Quorum's runtime, which is in the standard library of the
+    // quorum-language checkout beside this repository. C files with system
+    // actions also find SystemActions.h here.
+    constant text RUNTIME_FOLDER = "../../quorum-language/Quorum/Library/Standard/Plugins/assembly/Runtime"
 
-    // The garbage collector. Runtime.c includes it for the other platforms.
-    constant text COLLECTOR = "Runtime/Collector.c"
+    // The functions that compiled programs call, such as the one for output.
+    constant text RUNTIME = RUNTIME_FOLDER + "/Runtime.c"
+
+    // The parts of the runtime that every platform shares, such as the garbage
+    // collector. Runtime.c includes it for the other platforms.
+    constant text SHARED_RUNTIME = RUNTIME_FOLDER + "/Shared.c"
 
     /*
         Settings for the garbage collector, to use with AddCollectorSetting.
-        They're explained in Runtime/Collector.c.
+        They're explained in Collector.c, in RUNTIME_FOLDER.
     */
     public constant text NEVER_FREE = "-DNEVER_FREE"
     public constant text REPORT_MEMORY = "-DREPORT_MEMORY"
@@ -48,15 +54,17 @@ class PlatformBuilder
 
     // For WebAssembly, the other functions are in JavaScript. The list names
     // them, so that calling one that doesn't exist is an error while building.
-    constant text WEB_RUNTIME = "Runtime/Runtime.js"
-    constant text WEB_RUNTIME_FUNCTIONS = "Runtime/WebAssemblyFunctions.txt"
-    constant text WEB_PAGE = "Runtime/Runtime.html"
+    constant text WEB_RUNTIME = RUNTIME_FOLDER + "/Runtime.js"
+    constant text WEB_RUNTIME_FUNCTIONS = RUNTIME_FOLDER + "/WebAssemblyFunctions.txt"
+    constant text WEB_PAGE = RUNTIME_FOLDER + "/Runtime.html"
     // Where the program's name goes in the web page.
     constant text WEB_PAGE_NAME = "PROGRAM_NAME"
 
     PlatformDownloader downloader = undefined
     Platforms platforms
     Array<text> collectorSettings
+    // The C files with the program's system actions.
+    Array<File> systemActions
 
     /*
         Sets where to find the tools and libraries.
@@ -82,6 +90,34 @@ class PlatformBuilder
     end
 
     /*
+        Adds each C file in a folder to programs built after this. They hold
+        the system actions of the program's own classes.
+
+        Attribute: Parameter folder The folder. It doesn't have to exist.
+
+        Attribute: Example
+        use Libraries.System.File
+        PlatformBuilder builder
+        File folder
+        folder:SetPath("SourceCode/Program")
+        builder:AddSystemActions(folder)
+    */
+    action AddSystemActions(File folder)
+        if not folder:Exists()
+            return now
+        end
+        Array<File> listing = folder:GetDirectoryListing()
+        integer i = 0
+        repeat while i < listing:GetSize()
+            File next = listing:Get(i)
+            if next:GetFileExtension() = "c"
+                systemActions:Add(next)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
         Builds a program. If it can't, it outputs the reason.
 
         Attribute: Parameter platform One of the values in Platforms.
@@ -99,34 +135,55 @@ class PlatformBuilder
             folder:CreateDirectories()
         end
 
-        text machineCode = program:GetAbsolutePath() + ".o"
-        if platform = platforms:WEB_ASSEMBLY
-            File collector
-            collector:SetPath(COLLECTOR)
-            text collectorCode = program:GetAbsolutePath() + ".collector.o"
-            return WriteMachineCode(platform, assembly, machineCode)
-                and WriteMachineCode(platform, collector, collectorCode)
-                and LinkForWebAssembly(platform, machineCode, collectorCode, program)
-                and WriteWebPage(platform, program)
-        end
-
         File runtime
         runtime:SetPath(RUNTIME)
-        text runtimeCode = program:GetAbsolutePath() + ".runtime.o"
-        if not WriteMachineCode(platform, assembly, machineCode)
-            or not WriteMachineCode(platform, runtime, runtimeCode)
+        if platform = platforms:WEB_ASSEMBLY
+            runtime:SetPath(SHARED_RUNTIME)
+        end
+
+        text path = program:GetAbsolutePath()
+        Array<text> machineCode
+        if not AddMachineCode(platform, assembly, path + ".o", machineCode)
+            or not AddMachineCode(platform, runtime, path + ".runtime.o", machineCode)
             return false
         end
-        if platforms:IsApple(platform)
-            return LinkForApple(platform, machineCode, runtimeCode, program)
-        elseif platforms:IsLinux(platform)
-            return LinkForLinux(platform, machineCode, runtimeCode, program)
-        elseif platform = platforms:WINDOWS_INTEL
-            return LinkForWindowsIntel(platform, machineCode, runtimeCode, program)
-        elseif platform = platforms:WINDOWS_ARM
-            return LinkForWindowsArm(platform, machineCode, runtimeCode, program)
+        integer i = 0
+        repeat while i < systemActions:GetSize()
+            if not AddMachineCode(platform, systemActions:Get(i), path + ".system" + i + ".o", machineCode)
+                return false
+            end
+            i = i + 1
         end
-        return LinkForAndroid(platform, machineCode, runtimeCode, program)
+
+        if platform = platforms:WEB_ASSEMBLY
+            return LinkForWebAssembly(platform, machineCode, program) and WriteWebPage(platform, program)
+        elseif platforms:IsApple(platform)
+            return LinkForApple(platform, machineCode, program)
+        elseif platforms:IsLinux(platform)
+            return LinkForLinux(platform, machineCode, program)
+        elseif platform = platforms:WINDOWS_INTEL
+            return LinkForWindowsIntel(platform, machineCode, program)
+        elseif platform = platforms:WINDOWS_ARM
+            return LinkForWindowsArm(platform, machineCode, program)
+        end
+        return LinkForAndroid(platform, machineCode, program)
+    end
+
+    // Writes machine code for a .ll or C file, and adds it to what gets linked.
+    private action AddMachineCode(integer platform, File source, text path, Array<text> machineCode) returns boolean
+        if not WriteMachineCode(platform, source, path)
+            return false
+        end
+        machineCode:Add(path)
+        return true
+    end
+
+    private action AddEach(Array<text> parameters, Array<text> added)
+        integer i = 0
+        repeat while i < added:GetSize()
+            parameters:Add(added:Get(i))
+            i = i + 1
+        end
     end
 
     // The same LLVM does this step for every platform, so they all accept
@@ -144,6 +201,9 @@ class PlatformBuilder
             parameters:Add(collectorSettings:Get(i))
             i = i + 1
         end
+        File runtimeFolder
+        runtimeFolder:SetPath(RUNTIME_FOLDER)
+        parameters:Add("-I" + runtimeFolder:GetAbsolutePath())
         parameters:Add("-c")
         parameters:Add(source:GetAbsolutePath())
         parameters:Add("-o")
@@ -156,14 +216,13 @@ class PlatformBuilder
     end
 
     // Xcode's own tools link, since they know where its kits are.
-    private action LinkForApple(integer platform, text machineCode, text runtimeCode, File program) returns boolean
+    private action LinkForApple(integer platform, Array<text> machineCode, File program) returns boolean
         Array<text> parameters
         parameters:Add("--sdk")
         parameters:Add(downloader:GetAppleKitName(platform))
         parameters:Add("clang")
         parameters:Add("--target=" + platforms:GetTargetName(platform))
-        parameters:Add(machineCode)
-        parameters:Add(runtimeCode)
+        AddEach(parameters, machineCode)
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())
         return RunBuildStep("Linking", platform, "/usr/bin/xcrun", parameters)
@@ -171,7 +230,7 @@ class PlatformBuilder
 
     // The C library goes inside the program (-static), so it doesn't depend
     // on which Linux it runs on. The crt files start and end the program.
-    private action LinkForLinux(integer platform, text machineCode, text runtimeCode, File program) returns boolean
+    private action LinkForLinux(integer platform, Array<text> machineCode, File program) returns boolean
         text folder = downloader:GetLinuxFolder(platform)
         Array<text> parameters
         parameters:Add("-static")
@@ -179,8 +238,7 @@ class PlatformBuilder
         parameters:Add(program:GetAbsolutePath())
         parameters:Add(folder + "/crt1.o")
         parameters:Add(folder + "/crti.o")
-        parameters:Add(machineCode)
-        parameters:Add(runtimeCode)
+        AddEach(parameters, machineCode)
         parameters:Add(folder + "/libc.a")
         parameters:Add(downloader:GetLinuxHelpers(platform))
         parameters:Add(folder + "/crtn.o")
@@ -188,12 +246,11 @@ class PlatformBuilder
     end
 
     // libcmt is Microsoft's C library, placed inside the program.
-    private action LinkForWindowsIntel(integer platform, text machineCode, text runtimeCode, File program) returns boolean
+    private action LinkForWindowsIntel(integer platform, Array<text> machineCode, File program) returns boolean
         text folder = downloader:GetWindowsFolder(platform)
         text processor = platforms:GetProcessor(platform)
         Array<text> parameters
-        parameters:Add(machineCode)
-        parameters:Add(runtimeCode)
+        AddEach(parameters, machineCode)
         parameters:Add("/out:" + program:GetAbsolutePath())
         parameters:Add("/subsystem:console")
         parameters:Add("/libpath:" + folder + "/crt/lib/" + processor)
@@ -205,7 +262,7 @@ class PlatformBuilder
 
     // crt2.o starts the program. MinGW-w64's libraries go inside it, and the
     // C library is the one that comes with Windows 10 and later.
-    private action LinkForWindowsArm(integer platform, text machineCode, text runtimeCode, File program) returns boolean
+    private action LinkForWindowsArm(integer platform, Array<text> machineCode, File program) returns boolean
         text folder = downloader:GetMinGWFolder()
         Array<text> parameters
         parameters:Add("-m")
@@ -213,8 +270,7 @@ class PlatformBuilder
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())
         parameters:Add(folder + "/crt2.o")
-        parameters:Add(machineCode)
-        parameters:Add(runtimeCode)
+        AddEach(parameters, machineCode)
         parameters:Add(folder + "/libmingw32.a")
         parameters:Add(downloader:GetMinGWHelpers())
         parameters:Add(folder + "/libmingwex.a")
@@ -224,11 +280,10 @@ class PlatformBuilder
     end
 
     // Google's own compiler links, since it knows where its libraries are.
-    private action LinkForAndroid(integer platform, text machineCode, text runtimeCode, File program) returns boolean
+    private action LinkForAndroid(integer platform, Array<text> machineCode, File program) returns boolean
         Array<text> parameters
         parameters:Add("--target=" + platforms:GetTargetName(platform))
-        parameters:Add(machineCode)
-        parameters:Add(runtimeCode)
+        AddEach(parameters, machineCode)
         // The math library, which has the function that mod uses for numbers.
         parameters:Add("-lm")
         parameters:Add("-o")
@@ -239,8 +294,8 @@ class PlatformBuilder
 
     // A web page starts the program by calling main, so main is exported and
     // there's no other starting point (--no-entry). The linker leaves out the
-    // parts of the collector and the C library that the program doesn't use.
-    private action LinkForWebAssembly(integer platform, text machineCode, text collectorCode, File program) returns boolean
+    // parts of the shared runtime and the C library that the program doesn't use.
+    private action LinkForWebAssembly(integer platform, Array<text> machineCode, File program) returns boolean
         File functions
         functions:SetPath(WEB_RUNTIME_FUNCTIONS)
         Array<text> parameters
@@ -253,8 +308,7 @@ class PlatformBuilder
         // The C library comes with information for debuggers.
         parameters:Add("--strip-debug")
         parameters:Add("--allow-undefined-file=" + functions:GetAbsolutePath())
-        parameters:Add(machineCode)
-        parameters:Add(collectorCode)
+        AddEach(parameters, machineCode)
         parameters:Add(downloader:GetWebAssemblyLibrary())
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())

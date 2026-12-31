@@ -6,7 +6,10 @@
     It keeps references the way that compiled programs have to, with
     KEEP_REFERENCE, because the optimizer can hide any others.
 */
-#include "../Collector.h"
+#include "SystemActions.h"
+
+/* The same as BLOCK_SIZE in Slots.c, which this file can't see. */
+#define BLOCK_START 16384
 
 #ifdef __wasm__
 /* In Runtime.js. */
@@ -53,9 +56,10 @@ typedef struct Pair {
 static const struct {
     unsigned int size;
     unsigned int referenceCount;
-    unsigned int references[2];
+    unsigned int dataCount;
+    unsigned int places[2];
 } pairDescription = {
-    sizeof(Pair), 2, { __builtin_offsetof(Pair, left), __builtin_offsetof(Pair, right) }
+    sizeof(Pair), 2, 0, { __builtin_offsetof(Pair, left), __builtin_offsetof(Pair, right) }
 };
 
 #define LINK_COUNT 400
@@ -68,7 +72,8 @@ typedef struct {
 static struct {
     unsigned int size;
     unsigned int referenceCount;
-    unsigned int references[LINK_COUNT];
+    unsigned int dataCount;
+    unsigned int places[LINK_COUNT];
 } tableDescription;
 
 static Pair *MakePair(int number) {
@@ -199,7 +204,7 @@ static __attribute__((noinline)) void TestLargeObject(void) {
     tableDescription.size = sizeof(Table);
     tableDescription.referenceCount = LINK_COUNT;
     for (int i = 0; i < LINK_COUNT; i++) {
-        tableDescription.references[i] = __builtin_offsetof(Table, links) + i * sizeof(Pair *);
+        tableDescription.places[i] = __builtin_offsetof(Table, links) + i * sizeof(Pair *);
     }
     KEEP_REFERENCE(kept, Quorum_Make_Object((const ClassDescription *) &tableDescription));
     for (int i = 0; i < LINK_COUNT; i++) {
@@ -213,6 +218,57 @@ static __attribute__((noinline)) void TestLargeObject(void) {
         areKept &= ((Table *) kept)->links[i]->number == i;
     }
     Report("a large object keeps what it refers to", areKept);
+}
+
+/* Objects that only searched memory refers to are kept, in a slot and in memory
+   too large for one. */
+static __attribute__((noinline)) void TestSearchedMemory(void) {
+    int isCorrect = 1;
+    for (int count = 10; count <= 1000; count *= 10) {
+        Pair **list = Quorum_Make_Searched(count * sizeof(Pair *));
+        KEEP_REFERENCE(kept, list);
+        for (int i = 0; i < count; i++) {
+            list[i] = MakePair(i);
+        }
+        ClearOldFrames();
+        Quorum_Collect();
+        for (int i = 0; i < count; i++) {
+            MakePair(-1);
+        }
+        for (int i = 0; i < count; i++) {
+            isCorrect &= list[i]->number == i;
+        }
+    }
+    Report("searched memory keeps what it refers to", isCorrect);
+}
+
+typedef struct {
+    const ClassDescription *description;
+    ObjectData data;
+} WithData;
+
+static const struct {
+    unsigned int size;
+    unsigned int referenceCount;
+    unsigned int dataCount;
+    unsigned int places[1];
+} withDataDescription = { sizeof(WithData), 0, 1, { __builtin_offsetof(WithData, data) } };
+
+/* A system action's data can be a reference, or a value that looks like one. */
+static __attribute__((noinline)) void TestSystemData(void) {
+    WithData *object = Quorum_Make_Object((const ClassDescription *) &withDataDescription);
+    KEEP_REFERENCE(kept, object);
+    object->data.reference = MakePair(5);
+    ClearOldFrames();
+    Quorum_Collect();
+    MakePair(-1);
+    int isCorrect = ((Pair *) object->data.reference)->number == 5;
+
+    /* Inside the start of a block, where there are no slots. */
+    __UINTPTR_TYPE__ address = (__UINTPTR_TYPE__) object;
+    object->data.reference = (void *) (address - address % BLOCK_START);
+    Quorum_Collect();
+    Report("system actions can keep references and plain values", isCorrect);
 }
 
 /* Changes a web of objects at random, beside a plain copy of what each refers
@@ -554,6 +610,8 @@ static __attribute__((noinline)) void TestEverything(void) {
     TestCollectingAgain();
     TestMiddleAddresses();
     TestLargeObject();
+    TestSearchedMemory();
+    TestSystemData();
     TestRandomChanges();
     TestIdentity();
     TestFreeing();

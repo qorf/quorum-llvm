@@ -22,6 +22,8 @@ use Libraries.System.File
 */
 class Main
     constant text PROGRAM = "SourceCode/Program.quorum"
+    //the other classes that PROGRAM uses, one in each file
+    constant text PROGRAM_CLASSES = "SourceCode/Program"
     constant text PROGRAM_NAME = "Program"
     constant text STANDARD_LIBRARY = "../../quorum-language/Quorum/Library/Standard"
     constant text COMPILED_LIBRARY = "../../quorum-language/Quorum/Library/Compiled"
@@ -37,6 +39,9 @@ class Main
 
     action Main
         builder:SetDownloader(downloader)
+        File systemActions
+        systemActions:SetPath(PROGRAM_CLASSES)
+        builder:AddSystemActions(systemActions)
         if not CompileWithQuorum()
             return now
         end
@@ -66,6 +71,7 @@ class Main
         program:SetPath(PROGRAM)
         Array<File> files
         files:Add(program)
+        AddProgramClasses(files)
 
         File standardLibrary
         standardLibrary:SetPath(STANDARD_LIBRARY)
@@ -103,6 +109,24 @@ class Main
         assembly:Write(result:convertedAssembly)
         output "Assembly language: " + assembly:GetAbsolutePath()
         return true
+    end
+
+    // Adds each Quorum file in PROGRAM_CLASSES, if there is such a folder.
+    private action AddProgramClasses(Array<File> files)
+        File folder
+        folder:SetPath(PROGRAM_CLASSES)
+        if not folder:Exists()
+            return now
+        end
+        Array<File> listing = folder:GetDirectoryListing()
+        integer i = 0
+        repeat while i < listing:GetSize()
+            File next = listing:Get(i)
+            if next:GetFileExtension() = "quorum"
+                files:Add(next)
+            end
+            i = i + 1
+        end
     end
 
     // Downloads what a platform needs, if it isn't here, and builds ASSEMBLY.

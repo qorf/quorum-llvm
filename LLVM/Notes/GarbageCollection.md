@@ -3,9 +3,9 @@
 The plan for the assembly target's garbage collector, and the reasons for it.
 `Structure.md` explains "Decided" and "Proposed".
 
-Last updated: 2026-12-30. The collector is written, for one thread, and passes
-its own tests. Compiled programs don't use it yet, because the compiler can't
-make objects or text. See "What is built".
+Last updated: 2026-12-31. The collector is written, for one thread, and passes
+its own tests. Compiled programs use it for text and for objects of their own
+classes. See "What is built".
 
 ## In short
 
@@ -25,18 +25,20 @@ make objects or text. See "What is built".
 
 ## What is built
 
-In `LLVM/Runtime`:
+In quorum-language's `Library/Standard/Plugins/assembly/Runtime`, apart from the tests,
+which are in this repository's `LLVM/Tests`:
 
 | File | What it has |
 |---|---|
 | `Collector.h` | The functions that the compiler and the rest of the runtime may use |
+| `Shared.c` | Includes `Collector.c` and `Text.c`, which every platform shares |
 | `Collector.c` | Chooses the collector. Also counts and reports memory |
 | `Slots.c` | The collector described here |
 | `NeverFree.c` | One that never frees, to compare with |
-| `Tests/CollectorTest.c` | Tests both, without the Quorum compiler |
+| `CollectorTest.c` | Tests both, without the Quorum compiler |
 
-`Runtime.c` includes `Collector.c`. For WebAssembly, `PlatformBuilder` compiles it
-by itself and links it with wasi-sdk's C library, for `calloc` and `free`. The
+`Runtime.c` includes `Shared.c`. For WebAssembly, `PlatformBuilder` compiles
+`Shared.c` by itself and links it with wasi-sdk's C library, for `calloc` and `free`. The
 linker leaves out whatever a program doesn't use.
 
 **Settings.** In `Main.quorum`, after `builder:SetDownloader(downloader)`:
@@ -51,18 +53,38 @@ builder:AddCollectorSetting(builder:REPORT_MEMORY)
 | `CHECK_MEMORY` | Collects each time something is made, and fills freed memory with a pattern. Very slow |
 | `NEVER_FREE` | Uses `NeverFree.c` |
 
-**What the compiler has to do, once it makes objects or text:**
+**What the compiler does now.** Joining text and making objects both ask the
+collector for memory. Each class's record says how big its objects are and where
+their references are.
 
-- **Call `Quorum_Start_Collector` first,** with `llvm.frameaddress`, and then run
-  the program in another function. The stack is only searched up to there, so the
-  starting object can't be in `main`'s own memory, as it is now.
-- **Store references with `store volatile`.** See decision 2. C code in the
-  runtime uses `KEEP_REFERENCE` for the same reason.
-- **Sizes are as wide as an address:** `i64`, but `i32` on WebAssembly. The `.ll`
-  has been the same for every platform until now, so `Quorum_Make_Text` needs a
-  decision.
+- **`main` starts the collector,** then calls `Quorum_Run_Program`, which makes the
+  starting object and runs it. The stack is only searched up to `main`, so that
+  object can't be in `main`'s own memory.
+- **References are stored with `store volatile`.** See decision 2. That covers
+  variables, parameters, fields, and temporary values: what a call gives back, and
+  what is read from a field, since a later call could change the field. C code in
+  the runtime uses `KEEP_REFERENCE` for the same reason.
+- **Each temporary value has its own place,** `%kept1` and so on, reserved at the
+  start of the action. It stays until the action ends or the same line runs again,
+  so some memory is freed later than it could be.
+- **Tried:** the compiler's output for a small program, edited by hand to make each
+  text while running and collect every time. It matched Java on a Mac and on
+  WebAssembly. Without the `%kept` stores, WebAssembly output the wrong text.
 
-**Not built:** threads, arrays, holding objects for C code, marking while the
+**What it still has to do:**
+
+- **Store references in objects through a runtime function,** if decision 3 goes
+  that way. It stores them directly now.
+- **Never pass a size that is as wide as an address:** `i64`, but `i32` on
+  WebAssembly, and one `.ll` serves every platform. A class's record always uses
+  `i32`. For text, `Text.c`
+  works the size out, so the program never calls `Quorum_Make_Text`.
+
+**Tried with real programs:** one that joined text 5,000 times in a loop made 75 MB
+in total, and had at most 17 MB in use, with 4 collections of up to 0.2 ms on a
+Mac. WebAssembly made the same amount with 4 collections.
+
+**Not built:** threads, holding objects for C code, marking while the
 program runs, and generations. Memory for blocks is reused, but never given back
 to the platform.
 
@@ -231,11 +253,14 @@ stop one half way through a change.
 
 ### 5. How is an object laid out?
 
-- **On Java, one Quorum object is several.** Each parent class is a separate
-  object, and so is a plugin's part. Putting them all in one piece of memory
-  would mean fewer objects, and less for any collector to do. A reference to a
-  parent part would then point into the middle of an object. This could help
-  more than the choice of collector, but it hasn't been tested.
+- **Decided: an object and all its parents' parts are one block of memory.** See
+  [Objects.md](Objects.md). On Quorum's bytecode target, each parent is a
+  separate object, and so is a plugin's part. One block means fewer objects, and
+  less for any collector to do. A reference is always to the start of the object,
+  never to a parent's part.
+- **Each program writes its classes' records,** which say how big an object is and
+  where its references are, for library classes too. The library can't, because it
+  is compiled before the places are chosen.
 - **Hash codes.** By default, `GetHashCode` is Java's identity hash, and
   `Equals` compares those codes. It must not change during an object's life, so
   it can't be the address if objects ever move.
@@ -254,9 +279,8 @@ where objects of any size sit in order and new ones fill the gaps.
 | Memory for each thread | A block for each size it uses | One or two blocks |
 | Moving objects later | Not a natural fit | Designed for it |
 
-- **Why slots:** addresses in the middle of objects will be common if parent
-  parts share one block of memory, and escape analysis needs to free single
-  objects. They're also easier to check and debug.
+- **Why slots:** escape analysis needs to free single objects, and the stack can
+  hold an address in the middle of an object, such as a field's. They're also easier to check and debug.
 - **What we give up:** objects used together may not sit together.
 - **It has been done.** [Safari's collector](https://webkit.org/blog/12967/understanding-gc-in-jsc-from-scratch/)
   uses 16 KB blocks of one size, doesn't move objects, guesses from the stack,
@@ -428,12 +452,13 @@ proves swapping works, and gives a baseline.
 **`CollectorTest.c`** outputs a line for each test. From the `LLVM` folder:
 
 ```bash
-xcrun clang -O2 Runtime/Tests/CollectorTest.c Runtime/Collector.c -o Build/CollectorTest && Build/CollectorTest
+R=../../quorum-language/Quorum/Library/Standard/Plugins/assembly/Runtime; xcrun clang -O2 -I$R Tests/CollectorTest.c $R/Collector.c -o Build/CollectorTest && Build/CollectorTest
 ```
 
 Add `-DCHECK_MEMORY` or `-DNEVER_FREE` to test those. On 2026-12-30 every test
 passed on a Mac, as an Intel Mac program, and on WebAssembly in Node.js, with and
-without optimization. It caught all 13 mistakes that were put in copies of
+without optimization. With searched memory and system actions' data added, they
+passed again on 2026-12-31, on a Mac and WebAssembly. It caught all 13 mistakes that were put in copies of
 `Slots.c` on purpose. A small hand-written `.ll` program that uses the collector
 ran on a Mac and WebAssembly, and built for Windows, Android and iPhone. For
 Linux, the runtime was only compiled.

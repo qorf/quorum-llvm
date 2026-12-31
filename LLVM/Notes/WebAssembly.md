@@ -26,15 +26,16 @@ To build it, add `chosen:Add(platforms:WEB_ASSEMBLY)` to `ChoosePlatforms` in
 | File | What it is |
 |---|---|
 | `Program.wasm` | The program |
-| `Program.js` | Loads and runs it. A copy of `Runtime/Runtime.js` |
+| `Program.js` | Loads and runs it. A copy of the runtime's `Runtime.js` |
 | `Program.html` | A page that shows the output |
 
 - The compiler's `.ll` is used unchanged.
 - The runtime is JavaScript, not `Runtime.c`. WebAssembly can call JavaScript
   directly, so it doesn't need Emscripten. Each new runtime function goes in
   `Runtime.c`, `Runtime.js` and `WebAssemblyFunctions.txt`.
-- The garbage collector is the exception. It's the same C as elsewhere, linked
-  with the small C library in wasi-sdk.
+- The garbage collector and the rules for text are the exceptions. They're the
+  same C as elsewhere, linked with the small C library in wasi-sdk.
+  `PlatformBuilder` compiles `Shared.c`, which includes both.
 - The LLVM pinned for the other platforms can't write WebAssembly. This uses
   wasi-sdk 35 (LLVM 23.1.6): 178 MB to download, about 510 MB unpacked, and
   only downloaded when WebAssembly is chosen.

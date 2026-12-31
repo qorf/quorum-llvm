@@ -9,10 +9,10 @@ Last updated: 2026-12-30.
 ## Temporary code to replace
 
 **The runtime prints some errors itself and ends the program.** It writes the
-message by hand, such as this line in `Runtime.c`:
+message by hand, such as this one in `Runtime.c`:
 
 ```c
-printf("Error: Divide By Zero Error: An error occurred while attempting to divide by zero.\n");
+StopWithError("Divide By Zero Error: An error occurred while attempting to divide by zero.", line);
 ```
 
 That's only right while no program can catch an error. Once programs can, each
@@ -22,6 +22,7 @@ of these has to make a real Quorum error instead.
 |---|---|---|
 | `Runtime.c`, `StopDividingByZero` | Prints the message and line, then calls `exit(0)` | Raise a `DivideByZeroError` |
 | `Runtime.js`, `stopDividingByZero` | The same, by throwing `PROGRAM_STOPPED` | The same |
+| `Runtime.c` and `Runtime.js`, `Quorum_Stop_For_Undefined` | Prints "The object being referenced is undefined." and the line, without Java's file, class and action | Raise the same error as Java |
 | `Collector.c`, `StopWithoutMemory` | Prints "The program ran out of memory", then ends. Java's message hasn't been checked | Not decided. Making an error needs memory too |
 
 Add a row here for every new error that the runtime prints itself.

@@ -10,13 +10,18 @@ Claude suggested it and the user hasn't ruled on it. Line numbers are from
 quorum-language at 3a193e635 (Quorum 14.52) and will drift, so search for the
 names.
 
-Last updated: 2026-12-30. The compiler can write programs that only output
+Last updated: 2026-12-31. The compiler can write programs that only output
 integers, numbers and booleans, keep them in variables and in a class's own
 fields, do arithmetic (`+`, `-`, `*`, `/`, `mod` and minus signs), compare them, use
 `and`, `or`, `not`, `if` and `repeat`, call actions in the same class, with
 parameters and return values, use `me` and `on create`, cast between integers
 and numbers, and call `GetMaximumValue`, `GetMinimumValue` and `IsInfinite` on
-them.
+them. They can also output text, keep it in variables, fields, parameters and
+return values, compare it, join it with other text, check if it's
+`undefined`, and turn integers, numbers and booleans into text. They can make
+objects of their own classes, with parents, fields and replaced actions. See
+[Objects.md](Objects.md). Those classes can have system actions written in C. See
+[Library.md](Library.md).
 
 ## Decided
 
@@ -24,7 +29,7 @@ them.
 |---|---|
 | The target is called **assembly** | Constant `ASSEMBLY`. Not "LLVM" or "Native". LLVM's documentation calls its text format "LLVM assembly language", so the name says what the compiler writes |
 | The first version is small | `output`, with integer, number and boolean constants and variables, arithmetic, comparisons, `and`, `or`, `not`, `if`, `repeat`, calling actions in the same class, fields and `on create` in a class without parents, and casts between integers and numbers. Anything else is a compile error with a line number, so a program is never built with parts missing |
-| Assembly language is built in one buffer | `AssemblyWriter` holds one `TextBuilder`, and every opcode appends to it. Joining text would copy it again and again |
+| Assembly language is built in one buffer | `AssemblyWriter` holds one `TextBuilder`, and every opcode appends to it. Joining text would copy it again and again. Each action has a buffer of its own that is copied once, when the action ends, because only then is it known how much memory to reserve at its start |
 | LLVM is pinned to 23.1.8 | From llvm-mingw 20261215, which also has MinGW-w64. LLVM's own site has no Mac version of 23.1.8 |
 | Shared files | Whether the target may change files that all targets share is decided case by case. Show the exact code each time; one yes doesn't cover the next |
 | quorum-llvm | A scratch repository, only on `main`, for experiments that can't break the standard library |
@@ -34,6 +39,10 @@ them.
 | Platform differences go in the runtime | The generated code calls something like "output this integer", and each platform supplies it |
 | `.ll` files stay out of git | All of them, in every folder |
 | Text is UTF-16, and comes later | To match Java. See [Strings.md](Strings.md) |
+| The library is always compiled ahead | It ships already compiled, so no design may need it compiled together with a program. See [Objects.md](Objects.md) |
+| The library ships as `.ll` files | One copy for every platform. See [Library.md](Library.md) |
+| System actions are split | C source that ships with Quorum if they need no platform headers or outside library. The rest go in quorum-natives. See [Library.md](Library.md) |
+| An object is one block of memory | Each class's part starts at the same place in every object of a program, and the program chooses the places. Written for a program's own classes. See [Objects.md](Objects.md) |
 | WebAssembly is a platform | Built from the same `.ll`. See [WebAssembly.md](WebAssembly.md) |
 | Multitasking behaves the same | `Libraries.Multitasking` means the same here as on the other targets. See `Threads.md` |
 | Debug information, at some point | Debugging and profiling both need it. See `Debugging.md` and `Profiling.md` |
@@ -46,8 +55,9 @@ them.
 |---|---|---|
 | Constant in `CompilerRequest` | `ASSEMBLY = 4` | Written |
 | Command-line flag | `-assembly` | Proposed |
-| Action on each opcode class | `WriteAssembly` | Written for class, action, block, output, integer, number and boolean constants, arithmetic, comparisons, `and`, `or`, `not`, `if`, `repeat`, `return`, `cast` between integers and numbers, calling actions in the same class, and assigning and reading variables and the class's own fields. The rest report an error |
+| Action on each opcode class | `WriteAssembly` | Written for class, action, block, output, integer, number, boolean and text constants, arithmetic, comparisons, `and`, `or`, `not`, `if`, `repeat`, `return`, `cast` between integers and numbers, making objects of the program's own classes, `me`, calling their actions, and assigning and reading variables and fields. The rest report an error |
 | What the opcodes write to | `AssemblyWriter` | Written |
+| What chooses the places in objects | `ObjectLayout` | Written |
 
 Avoid `NATIVE`: in the parser it means the `system` keyword, and the
 library's `Native` folder holds JNI files.
@@ -125,23 +135,20 @@ The only existing shared code that changed is the limit and the
   `br label %done1`. LLVM starts a new part for it and removes it.
 - **An action that returns a value ends with `unreachable`.** That's only safe
   because the compiler already reports a missing return.
-- **Calls go straight to the action.** That's right only while a class can't
-  have a parent of its own. With inheritance, a call has to find the action
-  that belongs to the object, as Java does.
+- **Calls go straight to the action, unless a child replaces it.** Then the call
+  finds the object's own version in its class's table.
 - **`me` is every action's first parameter,** written `ptr %me`.
-- **An object is one block of memory.** `%"Main" = type { i32, double }` lists
-  a class's fields, and LLVM decides the spacing. So far it holds only the
-  fields. The link to its class comes with making objects. The collector keeps
-  its own data outside objects.
-- **A field is found with `getelementptr` and then read or stored.** Its
-  position is its place in `Class:GetVariables()`, so nothing may add a field
-  while a class is being written.
+- **A field is found with `getelementptr`,** at the place that `ObjectLayout`
+  chose, in bytes from the start of the object, and then read or stored.
+- **An undefined object is checked for** before a field or call, after the right
+  side or the arguments are worked out, as on the bytecode target. `me` is never
+  undefined, so it isn't checked.
 - **Fields' starting values and `on create` are functions of their own,**
   `@"Main:starting values"` and `@"Main:on create"`. The spaces keep them from
   clashing with an action. They're separate because a parent's `on create`
   runs after the child's starting values.
-- **The starting object is in `main`'s own memory,** and starts as zeros. Java
-  gives 0 for a field that is read before it has its value.
+- **The starting object is made like any other,** and its memory starts as zeros.
+  The bytecode target also gives 0 for a field that is read before it has its value.
 - **`WriteAssemblyAs` writes a value as the type that will hold it.** Use it
   wherever an integer may have to become a number.
 - **Actions called on an integer or number,** such as `a:GetMaximumValue()`,
@@ -175,6 +182,11 @@ The only existing shared code that changed is the limit and the
   [Exceptions.md](Exceptions.md).
 - **Number `mod` (`frem`) calls C's `fmod`.** Android needs `-lm` for it. On
   WebAssembly it comes from wasi-sdk's C library.
+- **Text in quotes goes at the end of the `.ll` file,** as `@text1` and so on,
+  because LLVM doesn't allow it inside an action. `AssemblyWriter:AddText` adds
+  each different text once. See [Strings.md](Strings.md).
+- **`undefined` is LLVM's `null`,** and a text in a variable is a `ptr`.
+  `StoreVariable` marks every `ptr` it stores as `volatile`, for the collector.
 - **Numbers print as they do on Java,** such as `5.0` and `1.0E-4`.
   `Runtime.c` and `Runtime.js` each do this, and matched Java on about 2
   million numbers. C's `printf` alone doesn't.
@@ -204,7 +216,8 @@ a process without a window, use `-backends assembly`.
 
 - **It needs a rebuilt library.** Run `RunLibrary`, then build QuorumTest, so
   that the runner has the current compiler. Run quorum-llvm's `Main` once
-  too, since the runner uses its `Downloads/llvm` and `Runtime.c`.
+  too, since the runner uses its `Downloads/llvm`. The runtime comes from
+  quorum-language.
 - **Tests don't change for it.** `Test` and `TestFail` in `QuorumTest.quorum`
   also run each bytecode test on assembly, with the same expected lines.
 - **`Fail.txt` marks two kinds of failure.** "Assembly, not supported yet"
@@ -219,17 +232,23 @@ First run, on 2026-12-30, with every tester that runs scripts: 833 of 2,595
 passed. Up to 645 of those are programs that should fail to compile. The other
 1,762 tests are all "not supported yet", with no plain "Assembly" failures.
 With fields, `me` and `on create`, the same day: 839 passed. With the largest
-and smallest values and `IsInfinite`: 845.
+and smallest values and `IsInfinite`: 845. With fixed text: 887.
+With text in variables and `undefined`: 910. With comparing text: 938.
+With joining text: 956. With turning values into text: 976. With objects of a
+program's own classes: 1,005.
 
 **Expressions and type checks** (the Expressions, Type check and Type check
-generated testers), the same day: 466 of 784 passed. The other 318, from
+generated testers): 536 of 784 passed on 2026-12-31. The other 248, from
 reading their source:
 
 | What they need | Tests |
 |---|---|
-| Printing fixed text, such as `output "passed"` | 30 |
-| Other text | 47 |
-| Objects, some with text too | 241 |
+| Casting text to other types (7), and calling `GetCharacter`, `GetText` and `Compare` (3) | 10 |
+| Library classes such as `Integer` and `Object`, `is`, or casts between classes, some with text too | 238 |
+
+**Line numbers:** when an expression is split over several lines, an error gives
+the line where the expression starts. Java gives a later one. Tried with dividing
+by zero.
 
 ## Casts
 
@@ -247,15 +266,14 @@ reading their source:
 ## Open questions
 
 - Does the branch name `llvm` (lowercase) satisfy the rule that says `LLVM`?
-- Garbage collection: the collector is written, but compiled programs don't use
-  it yet. Escape analysis isn't built. See `GarbageCollection.md`.
+- Garbage collection: compiled programs use the collector. It doesn't handle
+  threads yet. Escape analysis isn't built. See `GarbageCollection.md`.
 - What the runtime is written in. C is proposed. See `Threads.md`, which covers
   how multitasking stays the same as on Java.
 - How `check` and `detect` work.
-- How text is stored.
-- Plugins: the library declares about 2,200 `system` actions in 207 files.
-  Their desktop versions are Java, and the C code in quorum-natives is called
-  through JNI.
+- Plugins: where system actions go is decided. How quorum-natives is called
+  without Java isn't. See
+  [Library.md](Library.md).
 - **To investigate: switching Windows completely to MinGW-w64,** Intel
   included, for both Quorum programs and `Windows.dll`. It would end the need
   for Microsoft's files and leave one way to build for Windows. First, the Arm
@@ -353,8 +371,9 @@ accepts it. LEGO stopped selling Spike directly in June 2026.
 - `LLVM/SourceCode/Main.quorum` compiles it to `LLVM/Run/Programs/Program.ll`,
   then builds that for the platforms in `ChoosePlatforms`, downloading what
   they need. For now that's Mac and Windows on Intel.
-- `LLVM/Runtime/Runtime.c` has the functions that compiled programs call. For
-  now they output an integer, a number or a boolean, and divide integers.
+- The runtime is in quorum-language, in
+  `Library/Standard/Plugins/assembly/Runtime`. Its `Runtime.c` has the functions that
+  compiled programs call. For now they output an integer, a number or a boolean, and divide integers.
   `Runtime.js` has the same for WebAssembly. The garbage collector is beside them.
 - `LLVM/SourceCode/BuildForEveryPlatform.quorum` builds the `.ll` that `Main`
   wrote for every platform, so run `Main` first.

@@ -13,6 +13,9 @@ class BuildForEveryPlatform
         PlatformDownloader downloader
         PlatformBuilder builder
         builder:SetDownloader(downloader)
+        File systemActions
+        systemActions:SetPath("SourceCode/Program")
+        builder:AddSystemActions(systemActions)
         File assembly
         assembly:SetPath("Run/Programs/Program.ll")
         if not assembly:Exists()

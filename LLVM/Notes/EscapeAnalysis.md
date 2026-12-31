@@ -43,8 +43,8 @@ Build it in stages, from "Ways to prove more":
 2. Describe the built-in actions. About 29%.
 3. Returned objects, containers, and the rest.
 
-**Still open:** the library may be compiled ahead of time. Then each action's
-summary has to be saved with it, or its calls count as "might leave".
+**The library is always compiled ahead of time.** Each action's summary has to be
+saved with it, or its calls count as "might leave".
 
 ## The papers
 
@@ -231,7 +231,9 @@ In the order that looks best. None changes the language.
 
 1. **Know the exact class.** `Object a` names it, so a call on `a` has one
    target. For any other variable, only its class and that class's children
-   count. This needs the whole program compiled together.
+   count. In a program's own code, that needs every class in the program. In the
+   library, compiled ahead, a program may add children later, so only the first
+   kind helps.
 2. **Describe the built-in actions.** Each one "doesn't keep it", "keeps it in
    its own object" or "may keep it". One that isn't described counts as "may
    keep it".
