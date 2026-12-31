@@ -35,8 +35,19 @@ class PlatformBuilder
     // The functions that compiled programs call, such as the one for output.
     constant text RUNTIME = "Runtime/Runtime.c"
 
-    // For WebAssembly, those functions are in JavaScript. The list names them,
-    // so that calling one that doesn't exist is an error while building.
+    // The garbage collector. Runtime.c includes it for the other platforms.
+    constant text COLLECTOR = "Runtime/Collector.c"
+
+    /*
+        Settings for the garbage collector, to use with AddCollectorSetting.
+        They're explained in Runtime/Collector.c.
+    */
+    public constant text NEVER_FREE = "-DNEVER_FREE"
+    public constant text REPORT_MEMORY = "-DREPORT_MEMORY"
+    public constant text CHECK_MEMORY = "-DCHECK_MEMORY"
+
+    // For WebAssembly, the other functions are in JavaScript. The list names
+    // them, so that calling one that doesn't exist is an error while building.
     constant text WEB_RUNTIME = "Runtime/Runtime.js"
     constant text WEB_RUNTIME_FUNCTIONS = "Runtime/WebAssemblyFunctions.txt"
     constant text WEB_PAGE = "Runtime/Runtime.html"
@@ -45,6 +56,7 @@ class PlatformBuilder
 
     PlatformDownloader downloader = undefined
     Platforms platforms
+    Array<text> collectorSettings
 
     /*
         Sets where to find the tools and libraries.
@@ -53,6 +65,20 @@ class PlatformBuilder
     */
     action SetDownloader(PlatformDownloader downloader)
         me:downloader = downloader
+    end
+
+    /*
+        Changes how the garbage collector is built, for programs built after
+        this.
+
+        Attribute: Parameter setting NEVER_FREE, REPORT_MEMORY or CHECK_MEMORY.
+
+        Attribute: Example
+        PlatformBuilder builder
+        builder:AddCollectorSetting(builder:REPORT_MEMORY)
+    */
+    action AddCollectorSetting(text setting)
+        collectorSettings:Add(setting)
     end
 
     /*
@@ -75,8 +101,12 @@ class PlatformBuilder
 
         text machineCode = program:GetAbsolutePath() + ".o"
         if platform = platforms:WEB_ASSEMBLY
+            File collector
+            collector:SetPath(COLLECTOR)
+            text collectorCode = program:GetAbsolutePath() + ".collector.o"
             return WriteMachineCode(platform, assembly, machineCode)
-                and LinkForWebAssembly(platform, machineCode, program)
+                and WriteMachineCode(platform, collector, collectorCode)
+                and LinkForWebAssembly(platform, machineCode, collectorCode, program)
                 and WriteWebPage(platform, program)
         end
 
@@ -108,6 +138,12 @@ class PlatformBuilder
         // The .ll file doesn't name a platform, so there's no need to warn
         // that it's being given one.
         parameters:Add("-Wno-override-module")
+        // Only the runtime's C files use these. A .ll file ignores them.
+        integer i = 0
+        repeat while i < collectorSettings:GetSize()
+            parameters:Add(collectorSettings:Get(i))
+            i = i + 1
+        end
         parameters:Add("-c")
         parameters:Add(source:GetAbsolutePath())
         parameters:Add("-o")
@@ -193,6 +229,8 @@ class PlatformBuilder
         parameters:Add("--target=" + platforms:GetTargetName(platform))
         parameters:Add(machineCode)
         parameters:Add(runtimeCode)
+        // The math library, which has the function that mod uses for numbers.
+        parameters:Add("-lm")
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())
         text compiler = downloader:GetAndroidCompiler(downloader:GetAndroidFolder())
@@ -200,15 +238,24 @@ class PlatformBuilder
     end
 
     // A web page starts the program by calling main, so main is exported and
-    // there's no other starting point (--no-entry).
-    private action LinkForWebAssembly(integer platform, text machineCode, File program) returns boolean
+    // there's no other starting point (--no-entry). The linker leaves out the
+    // parts of the collector and the C library that the program doesn't use.
+    private action LinkForWebAssembly(integer platform, text machineCode, text collectorCode, File program) returns boolean
         File functions
         functions:SetPath(WEB_RUNTIME_FUNCTIONS)
         Array<text> parameters
         parameters:Add("--no-entry")
         parameters:Add("--export=main")
+        if collectorSettings:Has(REPORT_MEMORY)
+            // Runtime.js calls this when the program ends.
+            parameters:Add("--export=Quorum_Report_Memory")
+        end
+        // The C library comes with information for debuggers.
+        parameters:Add("--strip-debug")
         parameters:Add("--allow-undefined-file=" + functions:GetAbsolutePath())
         parameters:Add(machineCode)
+        parameters:Add(collectorCode)
+        parameters:Add(downloader:GetWebAssemblyLibrary())
         parameters:Add("-o")
         parameters:Add(program:GetAbsolutePath())
         return RunBuildStep("Linking", platform, downloader:GetWebAssemblyProgram("wasm-ld"), parameters)

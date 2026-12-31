@@ -31,8 +31,10 @@ To build it, add `chosen:Add(platforms:WEB_ASSEMBLY)` to `ChoosePlatforms` in
 
 - The compiler's `.ll` is used unchanged.
 - The runtime is JavaScript, not `Runtime.c`. WebAssembly can call JavaScript
-  directly, so it needs no C library and no Emscripten. Each new runtime
-  function goes in `Runtime.c`, `Runtime.js` and `WebAssemblyFunctions.txt`.
+  directly, so it doesn't need Emscripten. Each new runtime function goes in
+  `Runtime.c`, `Runtime.js` and `WebAssemblyFunctions.txt`.
+- The garbage collector is the exception. It's the same C as elsewhere, linked
+  with the small C library in wasi-sdk.
 - The LLVM pinned for the other platforms can't write WebAssembly. This uses
   wasi-sdk 35 (LLVM 23.1.6): 178 MB to download, about 510 MB unpacked, and
   only downloaded when WebAssembly is chosen.
@@ -45,13 +47,15 @@ hasn't been opened in a real browser.
 
 ## What gets harder later
 
-- **Garbage collection.** A WebAssembly program can't look through its own
-  stack, and LLVM's statepoints only support Arm and Intel. Of the choices in
-  [GarbageCollection.md](GarbageCollection.md), that leaves our own list of
-  references, which slows each action a little. We could use the list
-  everywhere, or only here. Not looked into: browsers also have a garbage
-  collector that WebAssembly can use, but its objects work differently from
-  LLVM's ordinary memory.
+- **Garbage collection.** It can use the same collector as the other platforms.
+  WebAssembly keeps its variables where a program can't look, but LLVM also has a
+  second stack in ordinary memory. Storing each reference with `store volatile`
+  keeps it there, where the collector can find it. Three small tests in Node.js
+  lost no objects this way, and all three did without it. See decision 2 in
+  [GarbageCollection.md](GarbageCollection.md). Not looked into: browsers also
+  have a garbage collector that WebAssembly can use, but its objects work
+  differently from LLVM's ordinary memory.
+- **Memory.** A program can't use more than 4 GB.
 - **Threads and waiting.** See Multitasking below.
 - **The web page.** WebAssembly can't change a page itself. Every change goes
   through JavaScript.
@@ -80,7 +84,7 @@ Real threads cost more than on a desktop:
   such as embedded videos, from loading unless that site allows it.
 - Only the main thread can change the page, so every change has to be sent to
   it from the worker.
-- The garbage collector has to stop every thread, using our own lists.
+- The garbage collector has to stop every thread, and search each one's stack.
 
 JSPI on 2026-12-30, from a web search: in Chrome and Edge since version 137.
 Firefox planned it for 153. Safari isn't confirmed. Check again before
@@ -99,8 +103,8 @@ a browser we need lacks JSPI.
   each other there. Emscripten has had bug reports about this. Each task, and
   each frame that runs while one is paused, needs its own part of that memory,
   switched when a task pauses or continues.
-- **A list of references for each paused task,** for the garbage collector. A
-  paused task's objects are still in use.
+- **The garbage collector has to search each paused task's stack,** the part in
+  ordinary memory. A paused task's objects are still in use.
 - **No JavaScript in the middle.** A pause fails if Quorum called JavaScript,
   which called Quorum, which then waits. JavaScript has to start each task
   directly, through an entry point that is allowed to pause.

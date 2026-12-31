@@ -5,8 +5,9 @@ How the assembly target will keep and handle `text`. See
 and "Proposed" mean.
 
 Last updated: 2026-12-30. Nothing here is written yet. Making text while a
-program runs, such as `"a" + 5`, needs memory that something has to free, so
-text waits for garbage collection.
+program runs, such as `"a" + 5`, needs memory. It can start with the collector
+that never frees. See [GarbageCollection.md](GarbageCollection.md). Text written
+in the program needs no new memory, so it doesn't have to wait.
 
 ## Decided
 
@@ -65,4 +66,4 @@ Tried on 2026-12-30:
   inside it.
 - Text never changes, so threads can share it without locks.
 - Text written in the program, such as `"hi"`, is part of the program file.
-  The collector has to know not to free it.
+  The collector ignores it, because it isn't in the collector's memory.

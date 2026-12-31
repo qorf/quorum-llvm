@@ -1,4 +1,12 @@
-output 5
-output 2.5
-output 12345678.9
-output true
+
+class Program
+    action Main
+        output Factorial(5)
+    end
+    action Factorial(integer n) returns integer
+        if n <= 1
+            return 1
+        end
+        return n * Factorial(n - 1)
+    end
+end

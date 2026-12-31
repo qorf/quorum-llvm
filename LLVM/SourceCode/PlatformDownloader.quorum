@@ -175,6 +175,11 @@ class PlatformDownloader
         return GetLlvmProgram(name)
     end
 
+    // The C library for WebAssembly. The collector gets its memory from it.
+    action GetWebAssemblyLibrary returns text
+        return GetFullPath(WEB_ASSEMBLY_FOLDER) + "/share/wasi-sysroot/lib/wasm32-wasip1/libc.a"
+    end
+
     // The full path of one of the programs for WebAssembly, such as "wasm-ld".
     action GetWebAssemblyProgram(text name) returns text
         return GetFullPath(WEB_ASSEMBLY_FOLDER) + LLVM_PROGRAMS + name

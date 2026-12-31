@@ -166,8 +166,8 @@ written yet. The reasons and the effect on graphics are in
 - **Each paused task needs its own stack memory,** because LLVM keeps some
   variables in one area that every call shares. A frame that runs while a task
   is paused needs its own too.
-- **Each paused task needs its own list of references** for the garbage
-  collector, as each thread would elsewhere.
+- **The garbage collector has to search each paused task's stack,** as it would
+  each thread's elsewhere.
 - **JavaScript has to start each task directly.** Pausing fails if there is
   JavaScript between the start of the task and the wait.
 - **Frames never pause.** `WaitAnalysis` should already report an `Update`

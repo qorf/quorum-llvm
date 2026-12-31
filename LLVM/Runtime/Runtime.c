@@ -1,12 +1,15 @@
 /*
     The functions that a compiled Quorum program calls. Each is written once
-    here and compiled for every platform.
+    here and compiled for every platform except WebAssembly, where they're in
+    Runtime.js. The garbage collector is in files of its own, and is shared.
 */
+#include "Collector.c"
 
 /* Declared by hand, so that no platform's C headers are needed. */
 int printf(const char *format, ...);
 int snprintf(char *text, __SIZE_TYPE__ size, const char *format, ...);
 double strtod(const char *text, char **end);
+void exit(int status);
 
 /* A number never needs more than 17 digits to be told apart from others. */
 #define MOST_DIGITS 17
@@ -127,4 +130,38 @@ void Quorum_Output_Number(double value) {
     number.exponent = 0;
     *WriteDigits(text, number) = 0;
     printf("%s%sE%d\n", sign, text, exponent);
+}
+
+/* Outputs Java's error for dividing by zero, and ends the program. Java also
+   ends with 0 after an error. */
+static void StopDividingByZero(int line) {
+    printf("Error: Divide By Zero Error: An error occurred while attempting to divide by zero.\n");
+    printf("   line: %d\n", line);
+    exit(0);
+}
+
+/* Divides integers and drops any fraction, so -7 / 2 is -3. */
+int Quorum_Divide_Integers(int left, int right, int line) {
+    if (right == 0) {
+        StopDividingByZero(line);
+    }
+    if (right == -1) {
+        /* The smallest integer has no positive twin, so it wraps to itself.
+           C only allows that for unsigned integers. */
+        return (int) (0u - (unsigned int) left);
+    }
+    return left / right;
+}
+
+/* Finds what is left after dividing integers. It has the sign of the left
+   one, so -7 mod 3 is -1. */
+int Quorum_Modulus_Integers(int left, int right, int line) {
+    if (right == 0) {
+        StopDividingByZero(line);
+    }
+    if (right == -1) {
+        /* Always 0, but C doesn't allow it for the smallest integer. */
+        return 0;
+    }
+    return left % right;
 }

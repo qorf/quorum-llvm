@@ -11,14 +11,19 @@ quorum-language at 3a193e635 (Quorum 14.52) and will drift, so search for the
 names.
 
 Last updated: 2026-12-30. The compiler can write programs that only output
-integers, numbers and booleans, such as `output 5`.
+integers, numbers and booleans, keep them in variables and in a class's own
+fields, do arithmetic (`+`, `-`, `*`, `/`, `mod` and minus signs), compare them, use
+`and`, `or`, `not`, `if` and `repeat`, call actions in the same class, with
+parameters and return values, use `me` and `on create`, cast between integers
+and numbers, and call `GetMaximumValue`, `GetMinimumValue` and `IsInfinite` on
+them.
 
 ## Decided
 
 | Decision | Detail |
 |---|---|
 | The target is called **assembly** | Constant `ASSEMBLY`. Not "LLVM" or "Native". LLVM's documentation calls its text format "LLVM assembly language", so the name says what the compiler writes |
-| The first version outputs constants | Only `output`, with integer, number and boolean constants. Anything else is a compile error with a line number, so a program is never built with parts missing |
+| The first version is small | `output`, with integer, number and boolean constants and variables, arithmetic, comparisons, `and`, `or`, `not`, `if`, `repeat`, calling actions in the same class, fields and `on create` in a class without parents, and casts between integers and numbers. Anything else is a compile error with a line number, so a program is never built with parts missing |
 | Assembly language is built in one buffer | `AssemblyWriter` holds one `TextBuilder`, and every opcode appends to it. Joining text would copy it again and again |
 | LLVM is pinned to 23.1.8 | From llvm-mingw 20261215, which also has MinGW-w64. LLVM's own site has no Mac version of 23.1.8 |
 | Shared files | Whether the target may change files that all targets share is decided case by case. Show the exact code each time; one yes doesn't cover the next |
@@ -41,7 +46,7 @@ integers, numbers and booleans, such as `output 5`.
 |---|---|---|
 | Constant in `CompilerRequest` | `ASSEMBLY = 4` | Written |
 | Command-line flag | `-assembly` | Proposed |
-| Action on each opcode class | `WriteAssembly` | Written for class, action, block, output, and integer, number and boolean constants. The rest report an error |
+| Action on each opcode class | `WriteAssembly` | Written for class, action, block, output, integer, number and boolean constants, arithmetic, comparisons, `and`, `or`, `not`, `if`, `repeat`, `return`, `cast` between integers and numbers, calling actions in the same class, and assigning and reading variables and the class's own fields. The rest report an error |
 | What the opcodes write to | `AssemblyWriter` | Written |
 
 Avoid `NATIVE`: in the parser it means the `system` keyword, and the
@@ -87,31 +92,89 @@ The only existing shared code that changed is the limit and the
 - **`SourceCode/Main.quorum`:** the `-assembly` flag, handled as `-python` is,
   and the help text. An unknown flag prints nothing today.
 
-- **Constants and arithmetic.** Proposed order, investigated but not written:
-  1. `+`, `-`, `*` and minus signs. Mixed types need `sitofp`.
-  2. `/` and `mod` for numbers. Number `mod` (`frem`) calls C's `fmod`, which
-     `Runtime.js` has to supply for WebAssembly.
-  3. `/` and `mod` for integers, through the runtime. Dividing by zero is
-     undefined in LLVM: a test printed 0 on Arm and crashed on Intel. So is
-     the smallest integer divided by -1.
-- **A trap:** `ComparisonOpcode` and `ConcatenateOpcode` inherit from
-  `BinaryOpcode`. They need their own unsupported version before arithmetic is
-  added there.
+- **Joining text** inherits `WriteAssembly` from `BinaryOpcode`, which
+  reports it as unsupported. Comparing text is reported by
+  `ComparisonOpcode`.
 
 ### Later
 
 - **Opcode classes:** the rest of them. `WriteAssembly` appends an opcode's
   instructions to the writer and returns the text for its value: `5` for a
-  constant, or `%sum` after `%sum = add i32 1, 2`. So an opcode asks for its
+  constant, or `%value1` after `%value1 = add i32 1, 2`. So an opcode asks for its
   values before it starts an instruction of its own.
 - **`Library.quorum`:** writes the library for JavaScript and Python, and
   will have to for this target.
-- **quorum-test:** a way to run a script on this target, beside `Test`,
-  `TestJavaScript` and `TestPython`.
 - **Quorum Studio:** `BuildManager.quorum` maps project types to output types.
 
 ## Code generation
 
+- **`and` and `or` skip the right side** when the left side decides the
+  answer, using jumps. LLVM's `phi` then picks the value by the label the
+  program came from, so `AssemblyWriter` keeps track of the current label.
+  Every action starts with the label `start` for this reason.
+- **`if`, `repeat`, `and` and `or` share the same actions:** `CreateLabel`,
+  `AddLabel`, `JumpTo` and `JumpToEither`. LLVM needs a jump just before
+  every label.
+- **An action's name has its class and parameter types in it,** such as
+  `@"Program:Add:integer:integer"`, so actions with the same name but
+  different parameters stay apart.
+- **Parameters are copied into variables** at the start of the action, because
+  an action can change them. The incoming values are named
+  `%parameter.a`.
+- **A jump can follow a return,** such as `ret i32 1` and then
+  `br label %done1`. LLVM starts a new part for it and removes it.
+- **An action that returns a value ends with `unreachable`.** That's only safe
+  because the compiler already reports a missing return.
+- **Calls go straight to the action.** That's right only while a class can't
+  have a parent of its own. With inheritance, a call has to find the action
+  that belongs to the object, as Java does.
+- **`me` is every action's first parameter,** written `ptr %me`.
+- **An object is one block of memory.** `%"Main" = type { i32, double }` lists
+  a class's fields, and LLVM decides the spacing. So far it holds only the
+  fields. The link to its class comes with making objects. The collector keeps
+  its own data outside objects.
+- **A field is found with `getelementptr` and then read or stored.** Its
+  position is its place in `Class:GetVariables()`, so nothing may add a field
+  while a class is being written.
+- **Fields' starting values and `on create` are functions of their own,**
+  `@"Main:starting values"` and `@"Main:on create"`. The spaces keep them from
+  clashing with an action. They're separate because a parent's `on create`
+  runs after the child's starting values.
+- **The starting object is in `main`'s own memory,** and starts as zeros. Java
+  gives 0 for a field that is read before it has its value.
+- **`WriteAssemblyAs` writes a value as the type that will hold it.** Use it
+  wherever an integer may have to become a number.
+- **Actions called on an integer or number,** such as `a:GetMaximumValue()`,
+  are written by `WriteAssemblyOnValue`, by the action's name. The largest and
+  smallest values are constants. `IsInfinite` removes the sign with LLVM's
+  `llvm.fabs` and compares with infinity. In a chain, each call is made on the
+  result of the one before.
+- **Loops will need a regular check** once there are threads and garbage
+  collection. See [Threads.md](Threads.md).
+- **Comparing with a number that is NaN is false,** except `not=`. Java
+  gives true for `<` and `<=` when one side is an integer, such as `1 < n`.
+  That's a bug in the Java target, in `TypeChecker`, with its own task.
+- **Casting a number to an integer** uses LLVM's `llvm.fptosi.sat`, which
+  matches Java: it drops the fraction, stops at the largest or smallest
+  integer, and gives 0 for NaN. Plain `fptosi` leaves those cases undefined.
+- **An action's variables are reserved at its start** (`alloca`). Reserving
+  one inside a loop uses more memory each time around, unless LLVM optimizes
+  it away.
+- **A variable's name has its type in it,** such as `%integer.a`. Two blocks
+  can each have an `x` of a different type, and the period keeps names apart
+  from our own `%value1`.
+- **Blocks inside an action share its reserved variables.** Two blocks that
+  each have an `integer x` use the same memory, so `ReserveVariable` reserves
+  each type and name once.
+- **`repeat times` works out its count once,** before the loop. The compiler
+  makes two hidden variables for it, `0Loopy` and `0LoopyResult`. Assembly
+  only uses the first, and the second is reserved but never used.
+- **Integer `/` and `mod` call the runtime.** LLVM leaves dividing by zero,
+  and the smallest integer divided by -1, undefined. A test printed 0 on Arm
+  and crashed on Intel. Dividing by zero ends the program for now. See
+  [Exceptions.md](Exceptions.md).
+- **Number `mod` (`frem`) calls C's `fmod`.** Android needs `-lm` for it. On
+  WebAssembly it comes from wasi-sdk's C library.
 - **Numbers print as they do on Java,** such as `5.0` and `1.0E-4`.
   `Runtime.c` and `Runtime.js` each do this, and matched Java on about 2
   million numbers. C's `printf` alone doesn't.
@@ -134,12 +197,58 @@ The only existing shared code that changed is the limit and the
 - **Leave room for debug information.** Each instruction will need its line
   in the Quorum source, so keep that at hand when writing the opcode actions.
 
+## Testing with quorum-test
+
+The runner window has an **Assembly (Mac only)** checkbox, off by default. For
+a process without a window, use `-backends assembly`.
+
+- **It needs a rebuilt library.** Run `RunLibrary`, then build QuorumTest, so
+  that the runner has the current compiler. Run quorum-llvm's `Main` once
+  too, since the runner uses its `Downloads/llvm` and `Runtime.c`.
+- **Tests don't change for it.** `Test` and `TestFail` in `QuorumTest.quorum`
+  also run each bytecode test on assembly, with the same expected lines.
+- **`Fail.txt` marks two kinds of failure.** "Assembly, not supported yet"
+  means the compiler said so. Plain "Assembly" is a wrong answer, a crash or
+  a build that failed, so look at those first.
+- **Tests that should fail to compile** pass only if the compiler finds the
+  real mistake.
+- **There's no time limit.** A program that never ends stops the whole run,
+  on every target.
+
+First run, on 2026-12-30, with every tester that runs scripts: 833 of 2,595
+passed. Up to 645 of those are programs that should fail to compile. The other
+1,762 tests are all "not supported yet", with no plain "Assembly" failures.
+With fields, `me` and `on create`, the same day: 839 passed. With the largest
+and smallest values and `IsInfinite`: 845.
+
+**Expressions and type checks** (the Expressions, Type check and Type check
+generated testers), the same day: 466 of 784 passed. The other 318, from
+reading their source:
+
+| What they need | Tests |
+|---|---|
+| Printing fixed text, such as `output "passed"` | 30 |
+| Other text | 47 |
+| Objects, some with text too | 241 |
+
+## Casts
+
+`TypeChecker` decides which casts the language allows. What each needs:
+
+| Cast | Status |
+|---|---|
+| Integer to number, number to integer | Written |
+| A value to its own type, such as `cast(integer, 5)` | Works. The compiler drops the cast |
+| Integer, number or boolean to text, and back | Needs text. Text to a value also needs errors, for text such as `"abc"` |
+| Integer, number, boolean or text to `Object`, `Integer`, `Number`, `Boolean` or `Text`, and back | Needs objects. Text also needs text |
+| One class to another, such as `cast(Dog, animal)` | Needs objects and inheritance, and an error if it isn't one |
+| Boolean to integer or number, and back | Not allowed by the language. The classes for them exist, but nothing uses them |
+
 ## Open questions
 
 - Does the branch name `llvm` (lowercase) satisfy the rule that says `LLVM`?
-- Garbage collection: which collector, and whether objects may move. It affects
-  all the generated code, so it comes before objects. See
-  `GarbageCollection.md`.
+- Garbage collection: the collector is written, but compiled programs don't use
+  it yet. Escape analysis isn't built. See `GarbageCollection.md`.
 - What the runtime is written in. C is proposed. See `Threads.md`, which covers
   how multitasking stays the same as on Java.
 - How `check` and `detect` work.
@@ -245,8 +354,8 @@ accepts it. LEGO stopped selling Spike directly in June 2026.
   then builds that for the platforms in `ChoosePlatforms`, downloading what
   they need. For now that's Mac and Windows on Intel.
 - `LLVM/Runtime/Runtime.c` has the functions that compiled programs call. For
-  now they output an integer, a number or a boolean. `Runtime.js` has the same for
-  WebAssembly.
+  now they output an integer, a number or a boolean, and divide integers.
+  `Runtime.js` has the same for WebAssembly. The garbage collector is beside them.
 - `LLVM/SourceCode/BuildForEveryPlatform.quorum` builds the `.ll` that `Main`
   wrote for every platform, so run `Main` first.
 - `Programs/Main.ll` and `Programs/AddAndOutput.ll`, written by hand, are no
